@@ -12,38 +12,30 @@
 
 感谢原作者为本项目提供的技术基础。[SpireAdvisor 多人适配源码](https://github.com/Auexc/spire-advisor/tree/v1.9.0-coop.1)
 
-## 复制给 Agent 一键安装
+## 安装
 
-将下方整段话复制给可访问这台电脑的 Agent。默认安装本地模型模式，首次安装需要联网下载权重和推理依赖。
+Agent 和手动安装都默认**全量安装**。安装器会安装队友 Mod 和多人版 SpireAdvisor，准备六个角色的模型权重和本地推理环境，并为检测到的 Codex CLI 和 Antigravity 配置 MCP 与联机策略 Skill。首次安装需要联网，请预留数 GB 磁盘空间。
 
-~~~text
-请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档在我的 Windows 电脑上安装本地模型模式。请检测游戏版本、下载并校验配套整合包，自动准备最新整包权重和推理环境，完成后报告验证结果和游戏内操作步骤。
-~~~
+### 复制给 Agent 一键安装
 
-<details>
-<summary>使用 MCP 对话的另外两种安装方式</summary>
-
-**仅 MCP**
+将下方整段话复制给能操作这台电脑的 Agent。
 
 ~~~text
-请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档安装仅 MCP 模式，配置我当前使用的客户端和 sts2-coop-strategist Skill，检查安装结果。
+请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档在我的 Windows 电脑上完成全量安装。请检查游戏版本，下载并校验整合包，安装队友 Mod 和多人版 SpireAdvisor，准备六角色权重和推理环境，配置 MCP 和 sts2-coop-strategist Skill，最后报告验证结果和游戏内操作步骤。
 ~~~
 
-**本地模型与 MCP 混合**
-
-~~~text
-请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档安装混合模式，准备本地模型和多人版 SpireAdvisor，配置我当前使用的 MCP 客户端及配套 Skill，检查安装结果。
-~~~
-
-</details>
-
-## 双击安装
+### 手动安装
 
 1. 退出游戏，从 [Releases](https://github.com/Auexc/sts2-mcp-teammate/releases) 下载 `Sts2McpTeammate-v0.5.1-STS2-v0.115.0.zip`。已有创意工坊版 SpireAdvisor 时先停用并移除同名副本。
-2. 完整解压，双击 `一键安装.bat`，选择本地模型、仅 MCP 或混合模式。游戏版本不匹配时，核对当前版本和支持版本，输入 `y` 可强制安装。其他版本可能无法启动或联机。
-3. 本地模型和混合模式缺少权重时，安装器会列出缺少的角色并打开 [SpireNet 下载页](https://github.com/YuuLuo/spirenet/releases)。按回车自动下载，或手动放入模型后选 `2` 重新扫描。选 `3` 可先装完 Mod，稍后补齐权重。
-4. 从 Steam 启动游戏，允许加载 Mod。在主菜单打开「AI 队友」，设置角色、人数和地图偏好。本地模式点击「重新扫描本地模型」确认权重，保存后创建多人房间。
-5. 使用 MCP 时点击「启动 MCP 服务」，刷新客户端并对它说“加入我的杀戮尖塔 2 多人房间”。
+2. 完整解压，双击 `一键安装.bat` 即可开始全量安装。游戏版本不匹配时，核对当前版本和支持版本，输入 `y` 可强制安装。其他版本可能无法启动或联机。
+3. 缺少权重时，安装器会列出缺少的角色并打开 [SpireNet 下载页](https://github.com/YuuLuo/spirenet/releases)。按回车自动下载，或手动放入模型后选 `2` 重新扫描。选 `3` 可先装完 Mod，稍后补齐权重。
+4. 若安装器提示手动接入 MCP，按[详细安装说明](详细安装说明.md)将显示的服务地址添加到客户端。
+
+### 首次进入游戏
+
+1. 从 Steam 启动游戏，允许加载 Mod。在主菜单打开「AI 队友」，点击「重新扫描本地模型」确认六个角色的权重。
+2. 设置队友人数、角色、每个座位的控制方式和地图偏好，点击「保存配置」。使用 MCP 队友时，点击「启动 MCP 服务」并刷新客户端。
+3. 创建多人房间。本地 AI 队友会自动就位。要邀请客户端加入，对它说“加入我的杀戮尖塔 2 多人房间”。
 
 ## 你可以怎样组队
 
@@ -66,7 +58,7 @@
 
 - 队友配置在 `%LOCALAPPDATA%\Sts2McpTeammate\config.json`。六个角色的 `.pt` 文件直接放在 `%LOCALAPPDATA%\SpireAdvisor\models\`。
 - 本地模型需使用整合包内的 SpireAdvisor 多人版、`server` 和 `vocab`。官方单人版缺少队友推理接口。
-- MCP 默认端点为 `http://127.0.0.1:15529/mcp`。按 F8 展开或收起聊天，Shift+F8 隐藏，Esc 退出输入。客户端可安装[联机策略 Skill](skill/sts2-coop-strategist/SKILL.md)。
+- MCP 默认端点为 `http://127.0.0.1:15529/mcp`。按 F8 展开或收起聊天，Shift+F8 隐藏，Esc 退出输入。[联机策略 Skill](skill/sts2-coop-strategist/SKILL.md) 随整合包安装。
 - 退出游戏后双击 `一键卸载.bat` 恢复备份。安装、卸载、更新和排障见[详细安装说明](详细安装说明.md)。
 - [反馈问题](https://github.com/Auexc/sts2-mcp-teammate/issues)时，请附上游戏和 Mod 版本、队伍构成、发生问题的房间及复现步骤。
 

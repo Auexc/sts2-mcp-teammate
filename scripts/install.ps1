@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$GameDir,
-    [ValidateSet('Local','Mcp','Hybrid')][string]$Mode = 'Local',
+    [ValidateSet('Local','Mcp','Hybrid')][string]$Mode = 'Hybrid',
     [ValidateSet('Auto','Codex','Antigravity','Both','Manual')][string]$Client = 'Auto',
     [ValidateRange(1024,65535)][int]$Port,
     [string]$ModelZip,
@@ -39,6 +39,9 @@ function Set-ClientConfig($Key) {
 }
 
 function Install-Skill($Key) {
+    if ($Key -eq 'CodexSkill' -and (Test-Path -LiteralPath $Targets.LegacySkill)) {
+        $Key = 'LegacySkill'
+    }
     $dest = $Targets[$Key]
     Save-Original $Key
     [IO.Directory]::CreateDirectory((Split-Path -Parent $dest)) | Out-Null
@@ -53,40 +56,17 @@ function Install-Client($Name) {
             Set-ClientConfig 'AntigravityAlt'
         }
     }
-    if (!$SkipSkill) {
-        if ($Name -eq 'Codex' -and (Test-Path -LiteralPath $Targets.LegacySkill)) {
-            Install-Skill 'LegacySkill'
-        } else {
-            Install-Skill ($Name + 'Skill')
-        }
-    }
+    if (!$SkipSkill) { Install-Skill ($Name + 'Skill') }
 }
 
-if ($Interactive) {
-    Write-Host 'Sts2McpTeammate · 1 本地模型（默认）  2 仅 MCP  3 本地模型 + MCP'
-    $Mode = switch (Read-Host '请选择安装模式') {
-        '2' { 'Mcp' }
-        '3' { 'Hybrid' }
-        { $_ -in '','1' } { 'Local' }
-        default { throw '无效安装模式。' }
-    }
-    if ($Mode -ne 'Local') {
-        $Client = switch (Read-Host '1 Codex  2 Antigravity  3 两者  4 手动接入') {
-            '1' { 'Codex' }
-            '2' { 'Antigravity' }
-            '3' { 'Both' }
-            '4' { 'Manual' }
-            default { throw '请选择客户端。' }
-        }
-    }
-    if (!$GameDir) {
-        try { $GameDir = Resolve-GameDir '' } catch { $GameDir = Read-Host '输入游戏根目录' }
-    }
+if ($Interactive -and !$GameDir) {
+    try { $GameDir = Resolve-GameDir '' } catch { $GameDir = Read-Host '输入游戏根目录' }
 }
 
 Initialize-Installer $GameDir
 $withAdvisor = $Mode -ne 'Mcp'
 $withMcp = $Mode -ne 'Local'
+if ($withAdvisor -and $withMcp) { Write-Host 'Sts2McpTeammate · 全量安装' }
 $package = $PSScriptRoot
 $mods = Join-Path $package 'mods'
 if (!(Test-Path -LiteralPath $mods)) {
@@ -134,6 +114,8 @@ if ($currentVersion -ne $targetVersion) {
         }
     }
     if (!$DryRun) { Write-Host '已确认强制安装。' }
+} else {
+    Write-Host "游戏版本：$currentVersion"
 }
 if ($withAdvisor) {
     foreach ($file in 'server\start_server.ps1','server\advisor_server.py','vocab\vocab.json','vocab\catalog.json') {
@@ -155,17 +137,28 @@ if ($withAdvisor) {
         }
     }
 }
-if ($withMcp -and $Client -eq 'Auto') {
-    if (Get-Command codex -ErrorAction SilentlyContinue) { $Client = 'Codex' }
-    elseif (Test-Path -LiteralPath (Split-Path -Parent $Targets.Antigravity)) { $Client = 'Antigravity' }
-    else { $Client = 'Manual' }
-}
 $settings = Read-JsonFile $Targets.Settings
 if (!$Port) {
     $Port = if ($settings.Port -ge 1024 -and $settings.Port -le 65535) { $settings.Port } else { 15529 }
 }
 $endpoint = "http://127.0.0.1:$Port/mcp"
-if ($withMcp) { Write-Host "MCP · $Client · $endpoint" }
+$clients = @()
+if ($withMcp) {
+    if ($Client -eq 'Auto') {
+        if (Get-Command codex -ErrorAction SilentlyContinue) { $clients += 'Codex' }
+        if ((Test-Path -LiteralPath (Split-Path -Parent $Targets.Antigravity) -PathType Container) -or
+            (Test-Path -LiteralPath $Targets.AntigravityAlt -PathType Leaf)) {
+            $clients += 'Antigravity'
+        }
+    } elseif ($Client -eq 'Both') {
+        $clients = @('Codex','Antigravity')
+    } elseif ($Client -ne 'Manual') {
+        $clients += $Client
+    }
+    $manualMcp = !$clients.Count -or $SkipMcpConfig
+    if ($manualMcp) { Write-Host "MCP 需手动接入 · $endpoint" }
+    else { Write-Host "将配置 MCP · $($clients -join '、') · $endpoint" }
+}
 if ($DryRun) { Write-Host '预览结束。'; return }
 
 Invoke-InstallationChange {
@@ -193,9 +186,9 @@ Invoke-InstallationChange {
     if ($null -eq $settings.LocalModelTeammateCount) { Set-Field $settings 'LocalModelTeammateCount' 1 }
     if ($withMcp) { Set-Field $settings 'Port' $Port }
     Write-JsonFile $Targets.Settings $settings
-    if ($withMcp) {
-        if ($Client -in 'Codex','Both') { Install-Client 'Codex' }
-        if ($Client -in 'Antigravity','Both') { Install-Client 'Antigravity' }
+    foreach ($clientName in $clients) { Install-Client $clientName }
+    if ($withMcp -and $Client -eq 'Auto' -and !$clients.Count -and !$SkipSkill) {
+        Install-Skill 'CodexSkill'
     }
 }
 
@@ -209,4 +202,10 @@ if ($withAdvisor) {
     }
     Write-Host '点击「重新扫描本地模型」，确认六角色权重后创建多人房间。'
 }
-if ($withMcp) { Write-Host "点击「启动 MCP 服务」，刷新客户端会话。连接地址：$endpoint" }
+if ($withMcp) {
+    if ($manualMcp) {
+        Write-Host "请在客户端手动添加 Streamable HTTP 服务 sts2-teammate，地址：$endpoint"
+        if (!$SkipSkill) { Write-Host "联机策略 Skill 随包目录：$(Split-Path -Parent $skillSource)" }
+    }
+    Write-Host "点击「启动 MCP 服务」，刷新客户端会话。连接地址：$endpoint"
+}

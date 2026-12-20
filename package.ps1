@@ -89,7 +89,7 @@ foreach ($file in 'README.md','详细安装说明.md','test_mcp.py') {
 Copy-Item -LiteralPath (Join-Path $root 'docs\images\ai-teammate-settings.jpg') -Destination (Join-Path $bundle 'docs\images')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $bundle
 $guide = if ($coop) {
-    "仅支持 Windows 游戏 $target。解压后双击「一键安装.bat」，默认安装本地模型。版本不匹配时可选择强制安装。缺少权重时会打开下载页，可自动下载、手动补齐或先安装 Mod。详细步骤见《详细安装说明.md》。"
+    "仅支持 Windows 游戏 $target。完整解压后双击「一键安装.bat」即可全量安装队友 Mod、多人版 SpireAdvisor、推理环境、六角色权重和联机策略 Skill。安装器会自动配置检测到的 Codex CLI 和 Antigravity，其他 MCP 客户端可按提示手动接入。版本不匹配时可选择强制安装。缺少权重时会打开下载页，可自动下载、手动补齐或先安装 Mod。详细步骤见《详细安装说明.md》。"
 } else { '旧版开发构建。运行 install.ps1 -Mode Mcp -Client Manual。' }
 [IO.File]::WriteAllText((Join-Path $bundle '安装说明.txt'), $guide, [Text.UTF8Encoding]::new($true))
 Add-Type -AssemblyName System.IO.Compression.FileSystem
