@@ -61,6 +61,7 @@ public sealed class SpireAdvisorFrameBridge
         public ulong? AppliedHash;
         public uint? AppliedChoice;
         public object? AppliedRoom;
+        public bool FinishedShopping;
         public long RetryAt;
     }
 
@@ -171,6 +172,7 @@ public sealed class SpireAdvisorFrameBridge
                     session.PreviousStep = step;
                     session.AppliedHash = fresh.Hash;
                     session.AppliedChoice = fresh.ChoiceId;
+                    session.FinishedShopping = action is { DecisionKind: "Shop", Verb: "Proceed" };
                     session.AppliedRoom = room;
                     session.LastError = "";
                     bot.LocalModelState = "ModelReady";
@@ -276,6 +278,16 @@ public sealed class SpireAdvisorFrameBridge
             return null;
         }
         var decision = GetMember(scan, "Decision")!;
+        // The host's purchases change the frame even after this seat chose to leave.
+        // Keep scanning for card prompts and independent map votes while the shop is open.
+        if (GetMember(decision, "Kind")?.ToString() == "Shop" &&
+            ((session.FinishedShopping && session.AppliedRoom == session.Run.CurrentRoom) ||
+             RunManager.Instance.MapSelectionSynchronizer.GetVote(player).HasValue))
+        {
+            bot.LocalModelState = "WaitingForDecision";
+            bot.LocalModelDetail = "购物结束，等待离店";
+            return null;
+        }
         var options = GetMember(GetMember(session.FrameSource, "Encoder"), "Options")!;
         SetMember(options, "ViewMode", 1);
         SetMember(options, "ViewSeat", (int)GetMember(decision, "ActingSeat")!);

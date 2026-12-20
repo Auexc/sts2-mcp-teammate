@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Connection;
 using MegaCrit.Sts2.Core.Multiplayer.Messages;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Game.Checksums;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Game.Sync;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 using MegaCrit.Sts2.Core.Multiplayer.Transport;
 using MegaCrit.Sts2.Core.Runs;
@@ -235,6 +236,22 @@ public sealed class VirtualPeerNetHost : NetHost
                     });
                     break;
                 }
+
+#if !STS2_PUBLIC
+                case ExitingMerchantRoomMessage exit when senderId == _inner.NetId:
+                {
+                    // The host waits for every seat after voting. Replies are also broadcast,
+                    // so only answer the host, using the shop location from its message.
+                    MainThreadDispatcher.Post(() =>
+                    {
+                        if (_virtualPeerIds.Contains(botPeerId) &&
+                            RunManager.Instance?.RunLocationTargetedBuffer?.CurrentLocation == exit.Location)
+                            InjectMessageFromVirtualPeer(botPeerId, exit);
+                    });
+                    VirtualTeammateManager.Instance.OnMessageDeliveredToVirtualPeer(botPeerId, msg, _inner.NetId);
+                    break;
+                }
+#endif
 
                 case SyncPlayerDataMessage:
                 {
