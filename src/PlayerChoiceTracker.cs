@@ -43,6 +43,7 @@ public sealed class CandidateCardInfo
 /// </summary>
 public sealed class PlayerChoiceTracker
 {
+    internal const string MendSource = "MendRestSiteOption.OnSelect";
     public static PlayerChoiceTracker Instance { get; } = new();
 
     private readonly ConcurrentDictionary<(ulong PeerId, uint ChoiceId), PendingBotChoice> _pending = new();

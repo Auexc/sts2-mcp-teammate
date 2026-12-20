@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>Sts2McpTeammate</AssemblyName>
+    <DefineConstants Condition="'$(GameBranch)' == 'public'">$(DefineConstants);STS2_PUBLIC</DefineConstants>
     <GameDataDir Condition="'$(GameDataDir)' == ''">D:\steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</GameDataDir>
   </PropertyGroup>
 

@@ -26,6 +26,8 @@ public static class StateObserver
 {
     private static readonly MethodInfo? GetRewardStateForPlayerMethod =
         typeof(RewardsSetSynchronizer).GetMethod("GetRewardStateForPlayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly FieldInfo? RewardStackField =
+        GetRewardStateForPlayerMethod?.ReturnType.GetField("rewardsStack", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     private static readonly FieldInfo? TreasureRoundField =
         typeof(TreasureRoomRelicSynchronizer).GetField("_currentRound", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -63,13 +65,19 @@ public static class StateObserver
             loaded_mods_count = loadedMods.Count,
             other_gameplay_mods = loadedMods.Where(m => !m.IsSelf && m.AffectsGameplay).Select(m => $"{m.Name} ({m.Id} v{m.Version})").ToList(),
             compatibility_warnings = compatWarnings,
+            local_model = LocalTeammateRuntime.Instance.Service?.Snapshot,
             virtual_teammates = mgr.GetBots().Select(b => new
             {
                 peer_id = b.PeerId,
                 name = b.Name,
                 desired_character = b.DesiredCharacterId,
                 desired_ready = b.DesiredReady,
-                lobby_join_sent = b.LobbyJoinSent
+                lobby_join_sent = b.LobbyJoinSent,
+                control_mode = b.ControlMode.ToString(),
+                map_mode = b.MapMode.ToString(),
+                local_model_state = b.LocalModelState,
+                local_model_detail = string.IsNullOrWhiteSpace(b.LocalModelDetail) ? null : b.LocalModelDetail,
+                fallback_to_local_model = b.FallbackToLocalModel
             }).ToList(),
             start_lobby = mgr.ActiveStartLobby == null ? null : new
             {
@@ -151,7 +159,13 @@ public static class StateObserver
             map = SerializeMapState(runState, runMgr.MapSelectionSynchronizer, peerId),
             event_room = currentRoom is EventRoom ? SerializeEventState(runMgr.EventSynchronizer, botPlayer, runState, runMgr.NetService.Platform) : null,
             rest_site = currentRoom is RestSiteRoom ? SerializeRestSiteState(runMgr.RestSiteSynchronizer, botPlayer) : null,
-            shop = currentRoom is MerchantRoom ? SerializeShopState(runMgr.MerchantSynchronizer, botPlayer) : null,
+            shop = currentRoom is MerchantRoom shop && botPlayer != null
+#if STS2_PUBLIC
+                ? SerializeShopState(shop.Inventories.FirstOrDefault(i => i.Player == botPlayer), botPlayer)
+#else
+                ? SerializeShopState(runMgr.MerchantSynchronizer?.GetInventoryFor(botPlayer), botPlayer)
+#endif
+                : null,
             rewards = inCombat ? null : SerializeRewardsState(runMgr.RewardsSetSynchronizer, botPlayer),
             treasure_relics = SerializeTreasureState(runMgr.TreasureRoomRelicSynchronizer, runState),
             pending_choices = PlayerChoiceTracker.Instance.GetPendingForPeer(peerId).Select(SerializePendingChoice).ToList(),
@@ -669,18 +683,20 @@ public static class StateObserver
         };
     }
 
-    private static object? SerializeShopState(MerchantSynchronizer? shopSync, Player? botPlayer)
+    private static object? SerializeShopState(MerchantInventory? inv, Player botPlayer)
     {
-        if (shopSync == null || botPlayer == null) return null;
-        var inv = shopSync.GetInventoryFor(botPlayer);
         if (inv == null) return null;
 
         return new
         {
             gold = botPlayer.Gold,
-            entries = inv.AllEntries.Select(e => new
+            entries = inv.AllEntries.Select((e, index) => new
             {
+#if STS2_PUBLIC
+                id = index,
+#else
                 id = e.Id,
+#endif
                 kind = e.GetType().Name,
                 title = DescribeMerchantEntry(e),
                 cost = e.Cost,
@@ -699,16 +715,28 @@ public static class StateObserver
         _ => DescribeUnknownObject(entry)
     };
 
+    internal static System.Collections.IList GetRewardStack(RewardsSetSynchronizer sync, Player player)
+    {
+        var state = GetRewardStateForPlayerMethod?.Invoke(sync, new object[] { player });
+        return RewardStackField?.GetValue(state) as System.Collections.IList
+            ?? throw new InvalidOperationException("Unable to read the active reward sets for the teammate.");
+    }
+
+    internal static RewardsSet? GetTopRewardSet(RewardsSetSynchronizer sync, Player player)
+    {
+        var stack = GetRewardStack(sync, player);
+        if (stack.Count == 0) return null;
+        var item = stack[stack.Count - 1]!;
+        return item.GetType().GetField("set", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(item) as RewardsSet
+            ?? throw new InvalidOperationException("Unable to read the teammate's top reward set.");
+    }
+
     private static object? SerializeRewardsState(RewardsSetSynchronizer? rewardSync, Player? botPlayer)
     {
         if (rewardSync == null || botPlayer == null || GetRewardStateForPlayerMethod == null) return null;
         try
         {
-            var state = GetRewardStateForPlayerMethod.Invoke(rewardSync, new object[] { botPlayer });
-            if (state == null) return null;
-
-            var stackField = state.GetType().GetField("rewardsStack", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (stackField?.GetValue(state) is not System.Collections.IEnumerable stack) return null;
+            var stack = GetRewardStack(rewardSync, botPlayer);
 
             var sets = new List<object>();
             foreach (var item in stack)
@@ -795,39 +823,20 @@ public static class StateObserver
 
         try
         {
-            var state = GetRewardStateForPlayerMethod.Invoke(rewardSync, new object[] { botPlayer });
-            if (state == null) return null;
-
-            var stackField = state.GetType().GetField("rewardsStack", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (stackField?.GetValue(state) is not System.Collections.IEnumerable stack) return null;
-
-            bool hasEmptyPotionSlot = botPlayer.PotionSlots.Any(p => p == null);
-            RewardSetSnapshot? fallback = null;
-
-            foreach (var item in stack)
-            {
-                var setField = item.GetType().GetField("set", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                if (setField?.GetValue(item) is not RewardsSet rs) continue;
-
-                var snap = new RewardSetSnapshot(
-                    rs.Id,
-                    rs.DisallowSkipping,
-                    hasEmptyPotionSlot,
-                    rs.Rewards.Select((r, idx) => new RewardEntrySnapshot(
-                        idx,
-                        r.GetType().Name,
-                        r is CardReward,
-                        r is PotionReward,
-                        r.SuccessfullySelected,
-                        r.Description?.GetFormattedText() ?? DescribeUnknownObject(r))).ToList());
-
-                if (requestedSetId.HasValue && rs.Id == requestedSetId.Value)
-                    return snap;
-
-                fallback ??= snap;
-            }
-
-            return requestedSetId.HasValue ? null : fallback;
+            // RewardSelectedMessage and RewardSetSkippedMessage act on the top set only.
+            var rs = GetTopRewardSet(rewardSync, botPlayer);
+            if (rs == null || (requestedSetId.HasValue && rs.Id != requestedSetId.Value)) return null;
+            return new RewardSetSnapshot(
+                rs.Id,
+                rs.DisallowSkipping,
+                botPlayer.PotionSlots.Any(p => p == null),
+                rs.Rewards.Select((r, idx) => new RewardEntrySnapshot(
+                    idx,
+                    r.GetType().Name,
+                    r is CardReward,
+                    r is PotionReward,
+                    r.SuccessfullySelected,
+                    r.Description?.GetFormattedText() ?? DescribeUnknownObject(r))).ToList());
         }
         catch
         {

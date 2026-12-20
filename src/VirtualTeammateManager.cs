@@ -36,10 +36,15 @@ namespace Sts2McpTeammate;
 public sealed class VirtualBotInfo
 {
     public ulong PeerId { get; init; }
-    public string Name { get; set; } = "Antigravity";
+    public string Name { get; set; } = "AI 队友";
     public string? DesiredCharacterId { get; set; }
     public bool DesiredReady { get; set; }
     public bool LobbyJoinSent { get; set; }
+    public TeammateControlMode ControlMode { get; set; } = TeammateControlMode.Mcp;
+    public TeammateMapMode MapMode { get; set; } = TeammateMapMode.FollowHost;
+    public bool FallbackToLocalModel { get; set; } = true;
+    public string LocalModelState { get; set; } = "NotStarted";
+    public string LocalModelDetail { get; set; } = "";
 }
 
 /// <summary>
@@ -73,6 +78,7 @@ public sealed class VirtualTeammateManager
     private readonly ConcurrentDictionary<ulong, VirtualBotInfo> _bots = new();
     private readonly ConcurrentDictionary<ulong, string> _readyEnemyTurnSentKey = new();
     private readonly ConcurrentDictionary<ulong, int> _autoNextActVotedActByPeer = new();
+    private readonly Dictionary<Player, Task<bool>> _pendingRestOptions = new();
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _lastCombatSyncUtc = new();
     private readonly object _waitLock = new();
     private TaskCompletionSource<long> _stateChangeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,6 +192,7 @@ public sealed class VirtualTeammateManager
         ActiveLoadLobby = null;
         if (lobby.NetService is NetHostGameService hostSvc)
             AttachToHostService(hostSvc);
+        MainThreadDispatcher.Post(LocalTeammateRuntime.Instance.EnsureConfiguredBots);
         NotifyStateChanged("start_lobby_created");
     }
 
@@ -195,6 +202,7 @@ public sealed class VirtualTeammateManager
         ActiveStartLobby = null;
         if (lobby.NetService is NetHostGameService hostSvc)
             AttachToHostService(hostSvc);
+        MainThreadDispatcher.Post(LocalTeammateRuntime.Instance.EnsureConfiguredBots);
         NotifyStateChanged("load_lobby_created");
     }
 
@@ -216,6 +224,8 @@ public sealed class VirtualTeammateManager
 
         if (ActiveVirtualHost == host)
         {
+            LocalTeammateRuntime.Instance.OnHostStopped();
+            _pendingRestOptions.Clear();
             ActiveVirtualHost = null;
             ActiveHostService = null;
             ActiveStartLobby = null;
@@ -262,7 +272,10 @@ public sealed class VirtualTeammateManager
             if (rm != null)
             {
                 rm.RunStarted += _ => NotifyStateChanged("run_started");
-                rm.RoomEntered += () => NotifyStateChanged("room_entered");
+                rm.RoomEntered += () =>
+                {
+                    NotifyStateChanged("room_entered");
+                };
                 rm.ActEntered += () => NotifyStateChanged("act_entered");
             }
             if (cm != null)
@@ -277,7 +290,14 @@ public sealed class VirtualTeammateManager
                     _readyEnemyTurnSentKey.Clear();
                     NotifyStateChanged("combat_ended");
                 };
-                cm.TurnStarted += _ => NotifyStateChanged("turn_started");
+                cm.TurnStarted += _ =>
+                {
+                    // A player can receive an extra turn without the combat round changing.
+                    // The ready-to-begin-enemy-turn handshake is per turn, so allow the
+                    // virtual peers to send it again when that extra turn ends.
+                    _readyEnemyTurnSentKey.Clear();
+                    NotifyStateChanged("turn_started");
+                };
                 cm.TurnEnded += _ => NotifyStateChanged("turn_ended");
                 cm.PlayerEndedTurn += (_, _) => NotifyStateChanged("player_ended_turn");
                 cm.PlayerUnendedTurn += _ => NotifyStateChanged("player_unended_turn");
@@ -350,8 +370,12 @@ public sealed class VirtualTeammateManager
                 var joinReq = new ClientLobbyJoinRequestMessage
                 {
                     unlockState = unlockState,
+#if STS2_PUBLIC
+                    maxAscensionUnlocked = progress?.MaxMultiplayerAscension ?? 0
+#else
                     maxStandardAscension = progress?.MaxMultiplayerAscension ?? 0,
                     maxBlitzAscension = 0
+#endif
                 };
                 ActiveVirtualHost.InjectMessageFromVirtualPeer(peerId, joinReq);
 
@@ -368,7 +392,9 @@ public sealed class VirtualTeammateManager
                             ActiveVirtualHost.InjectMessageFromVirtualPeer(peerId, new LobbyPlayerChangedCharacterMessage
                             {
                                 character = charModel,
+#if !STS2_PUBLIC
                                 isRotatingDread = false
+#endif
                             });
                         }
                     }
@@ -468,21 +494,25 @@ public sealed class VirtualTeammateManager
         if (ActiveStartLobby == null && ActiveLoadLobby == null)
             throw new InvalidOperationException("No active multiplayer host lobby found. Open Multiplayer -> Host (Standard/Custom/Load) in the game first.");
 
-        ulong botId = forcedPeerId ?? AllocateNextBotPeerId();
-        if (ActiveVirtualHost!.HasVirtualPeer(botId))
-            throw new InvalidOperationException($"Virtual peer {botId} is already connected.");
-
-        // For LoadRunLobby, auto-pick an unconnected player ID from the save file if forcedPeerId was not specified!
+        var host = ActiveVirtualHost!;
+        ulong botId;
         if (forcedPeerId == null && ActiveLoadLobby != null)
         {
             var hostNetId = ActiveHostService!.NetId;
             var connectedIds = new HashSet<ulong>(ActiveLoadLobby.Players.Select(p => p.id));
-            var missingFromSave = ActiveLoadLobby.Run.Players
+            // A peer is already reserved while its lobby handshake is still queued.
+            connectedIds.UnionWith(host.ConnectedPeerIds);
+            botId = ActiveLoadLobby.Run.Players
                 .Select(p => p.NetId)
                 .FirstOrDefault(id => id != hostNetId && !connectedIds.Contains(id));
-            if (missingFromSave != 0)
-                botId = missingFromSave;
+            if (botId == 0)
+                throw new InvalidOperationException("No saved player slot is available.");
         }
+        else
+            botId = forcedPeerId ?? AllocateNextBotPeerId();
+
+        if (host.HasVirtualPeer(botId))
+            throw new InvalidOperationException($"Virtual peer {botId} is already connected.");
 
         var info = new VirtualBotInfo
         {
@@ -494,7 +524,7 @@ public sealed class VirtualTeammateManager
         };
 
         _bots[botId] = info;
-        ActiveVirtualHost.ConnectVirtualPeer(botId);
+        host.ConnectVirtualPeer(botId);
         NotifyStateChanged($"bot_spawned:{botId}");
         return info;
     }
@@ -509,7 +539,9 @@ public sealed class VirtualTeammateManager
         host.InjectMessageFromVirtualPeer(peerId, new LobbyPlayerChangedCharacterMessage
         {
             character = character,
+#if !STS2_PUBLIC
             isRotatingDread = false
+#endif
         });
         NotifyStateChanged($"bot_character:{peerId}:{character.Id.Entry}");
     }
@@ -525,7 +557,7 @@ public sealed class VirtualTeammateManager
     public void RemoveTeammate(ulong peerId)
     {
         var host = RequireConnectedBot(peerId);
-        host.DisconnectClient(peerId, NetError.Quit, now: true, debugReason: "Removed via MCP");
+        host.DisconnectClient(peerId, NetError.Quit, now: true);
     }
 
     public void PlayCard(ulong peerId, uint? combatCardId, int? handIndex, uint? targetCombatId)
@@ -643,6 +675,7 @@ public sealed class VirtualTeammateManager
         var mapSync = RunManager.Instance?.MapSelectionSynchronizer
             ?? throw new InvalidOperationException("MapSelectionSynchronizer is not available.");
 
+        EnsureCanVote(runState, peerId);
         var source = new MapLocation(runState.CurrentMapCoord, runState.CurrentActIndex);
         var vote = new MapVote
         {
@@ -661,6 +694,7 @@ public sealed class VirtualTeammateManager
     {
         var host = RequireConnectedBot(peerId);
         var runState = RequireRunState();
+        EnsureCanVote(runState, peerId);
         _autoNextActVotedActByPeer[peerId] = runState.CurrentActIndex;
         SendEnqueueAction(host, peerId, runState, new NetVoteToMoveToNextActAction
         {
@@ -693,10 +727,53 @@ public sealed class VirtualTeammateManager
         if (runState.IsGameOver) return false;
         if (CombatManager.Instance?.IsInProgress == true) return false;
         if (runState.CurrentRoom?.RoomType != RoomType.Boss) return false;
-        if (runState.Acts != null && runState.CurrentActIndex + 1 >= runState.Acts.Count) return false;
+        // The final boss uses the same vote to enter the Architect event.
         var cur = runState.CurrentMapPoint;
         if (cur != null && cur.Children != null && cur.Children.Count > 0) return false;
         return true;
+    }
+
+    private string? GetPendingSelectionReason(Player player)
+    {
+        if (PlayerChoiceTracker.Instance.GetPendingForPeer(player.NetId).Count > 0)
+            return "Answer the teammate's pending choice first.";
+        if (StateObserver.GetRewardStack(RunManager.Instance.RewardsSetSynchronizer, player).Count > 0)
+            return "Finish the teammate's current reward set with claim_rewards or reward_skip first.";
+        if (_pendingRestOptions.TryGetValue(player, out var task) && !task.IsCompleted)
+            return "Wait for the current rest option to finish.";
+        return null;
+    }
+
+    private string? GetVoteBlockReason(RunState runState, Player player)
+    {
+        if (runState.CurrentRoom == null && runState.CurrentMapCoord.HasValue)
+            return "Wait for the room transition to finish.";
+        var reason = GetPendingSelectionReason(player);
+        if (reason != null) return reason;
+        if (runState.CurrentRoom is RestSiteRoom && RunManager.Instance.RestSiteSynchronizer.GetOptionsForPlayer(player).Count > 0)
+            return "Finish the remaining rest options or explicitly use rest_skip before voting.";
+        return null;
+    }
+
+    private void EnsureCanVote(RunState runState, ulong peerId)
+    {
+        var reason = GetVoteBlockReason(runState, RequireBotPlayer(runState, peerId));
+        if (reason != null) throw new InvalidOperationException(reason);
+    }
+
+    internal void TrackRestOption(Player player, Task<bool> task)
+    {
+        if (!IsVirtualPeer(player.NetId) || task.IsCompleted) return;
+        _pendingRestOptions[player] = task;
+        var room = player.RunState.CurrentRoom;
+        task.ContinueWith(completed => MainThreadDispatcher.Post(() =>
+        {
+            if (!_pendingRestOptions.TryGetValue(player, out var current) || current != task) return;
+            _pendingRestOptions.Remove(player);
+            var state = GetCurrentRunState();
+            if (completed.IsCompletedSuccessfully && completed.Result && room != null && state?.CurrentRoom == room && state.GetPlayer(player.NetId) == player)
+                TryAutoVoteSinglePath(player.NetId, "rest_option_completed", out _);
+        }), TaskScheduler.Default);
     }
 
     private bool IsRoomFinishedForAutoVote(RunState runState, Player botPlayer, string triggerSource)
@@ -704,7 +781,7 @@ public sealed class VirtualTeammateManager
         var runMgr = RunManager.Instance;
         if (runMgr == null) return false;
         if (CombatManager.Instance?.IsInProgress == true) return false;
-        if (PlayerChoiceTracker.Instance.GetPendingForPeer(botPlayer.NetId).Count > 0) return false;
+        if (GetVoteBlockReason(runState, botPlayer) != null) return false;
 
         var room = runState.CurrentRoom;
         if (room is MerchantRoom)
@@ -717,26 +794,10 @@ public sealed class VirtualTeammateManager
                 return false;
         }
 
-        if (room is RestSiteRoom)
-        {
-            var chosen = runMgr.RestSiteSynchronizer?.GetChosenOptionIndex(botPlayer.NetId);
-            if (!chosen.HasValue && triggerSource != "rest_skip")
-                return false;
-        }
-
         if (room is TreasureRoom)
         {
             var relics = runMgr.TreasureRoomRelicSynchronizer?.CurrentRelics;
             if (relics != null && relics.Count > 0 && triggerSource != "treasure_pick")
-                return false;
-        }
-
-        var rewardSnap = StateObserver.InspectRewardSet(botPlayer.NetId, null);
-        if (rewardSnap != null && triggerSource != "claim_rewards" && triggerSource != "reward_skip")
-        {
-            // Only wait if there are still unselected Gold/Relic/Card rewards (an intentionally skipped potion shouldn't block).
-            bool hasMajorUnselected = rewardSnap.Entries.Any(e => !e.Selected && !e.IsPotionReward);
-            if (hasMajorUnselected)
                 return false;
         }
 
@@ -749,6 +810,8 @@ public sealed class VirtualTeammateManager
         if (!ModEntry.Config.AutoVoteSinglePath)
             return false;
         if (ActiveVirtualHost == null || !ActiveVirtualHost.HasVirtualPeer(peerId))
+            return false;
+        if (_bots.TryGetValue(peerId, out var configuredBot) && configuredBot.MapMode != TeammateMapMode.FollowHost)
             return false;
 
         var runMgr = RunManager.Instance;
@@ -795,11 +858,54 @@ public sealed class VirtualTeammateManager
         return any;
     }
 
+    /// <summary>
+    /// Mirrors the host's already-cast map vote for teammates configured with FollowHost. This is deliberately
+    /// independent of the single-path optimization, so a local-model teammate never waits for SpireAdvisor to
+    /// produce a map frame when the user asked it to follow the host.
+    /// </summary>
+    public bool TryFollowHostMapVoteForAllBots(string triggerSource)
+    {
+        var runState = GetCurrentRunState();
+        var runManager = RunManager.Instance;
+        var mapSync = runManager?.MapSelectionSynchronizer;
+        var hostService = ActiveHostService;
+        if (runState == null || mapSync == null || hostService == null || CombatManager.Instance?.IsInProgress == true)
+            return false;
+
+        var hostPlayer = runState.GetPlayer(hostService.NetId);
+        if (hostPlayer == null)
+            return false;
+        var hostVote = mapSync.GetVote(hostPlayer);
+        if (!hostVote.HasValue)
+            return false;
+
+        bool any = false;
+        foreach (var bot in GetBots())
+        {
+            if (bot.MapMode != TeammateMapMode.FollowHost)
+                continue;
+            var botPlayer = runState.GetPlayer(bot.PeerId);
+            if (botPlayer == null || mapSync.GetVote(botPlayer).HasValue)
+                continue;
+            try
+            {
+                VoteMapCoord(bot.PeerId, hostVote.Value.coord.col, hostVote.Value.coord.row);
+                TeammateChatHub.Instance.AddSystemLog($"本地队友跟随房主地图投票：({hostVote.Value.coord.col}, {hostVote.Value.coord.row})。");
+                any = true;
+            }
+            catch (Exception ex)
+            {
+                Log.Debug($"[{ModEntry.ModId}] Follow-host map vote skipped for {bot.PeerId} ({triggerSource}): {ex.Message}", 0);
+            }
+        }
+        return any;
+    }
+
     public bool TryAutoVoteNextAct(ulong peerId, string triggerSource)
     {
-        if (!ModEntry.Config.AutoVoteSinglePath)
-            return false;
         if (ActiveVirtualHost == null || !ActiveVirtualHost.HasVirtualPeer(peerId))
+            return false;
+        if (_bots.TryGetValue(peerId, out var configuredBot) && configuredBot.MapMode != TeammateMapMode.FollowHost)
             return false;
 
         var runMgr = RunManager.Instance;
@@ -827,7 +933,7 @@ public sealed class VirtualTeammateManager
             return false;
 
         VoteNextAct(peerId);
-        TeammateChatHub.Instance.AddSystemLog($"房主已前往下一幕且 Boss 奖励已领完，自动跟投进入下一幕（Act {runState.CurrentActIndex + 2}）。");
+        TeammateChatHub.Instance.AddSystemLog("Boss 奖励已领完，队友已跟随房主投票继续。");
         return true;
     }
 
@@ -878,11 +984,14 @@ public sealed class VirtualTeammateManager
     {
         var host = RequireConnectedBot(peerId);
         var runState = RequireRunState();
+        RequireAvailableRestSite(runState, peerId);
+        if (optionIndex >= RunManager.Instance.RestSiteSynchronizer.GetOptionsForPlayer(peerId).Count)
+            throw new ArgumentOutOfRangeException(nameof(optionIndex));
         host.InjectMessageFromVirtualPeer(peerId, new OptionIndexChosenMessage
         {
             type = OptionIndexType.RestSite,
             optionIndex = optionIndex,
-            location = runState.RunLocation
+            location = RunManager.Instance.RunLocationTargetedBuffer.CurrentLocation
         });
     }
 
@@ -890,30 +999,43 @@ public sealed class VirtualTeammateManager
     {
         var host = RequireConnectedBot(peerId);
         var runState = RequireRunState();
+        RequireAvailableRestSite(runState, peerId);
         host.InjectMessageFromVirtualPeer(peerId, new RestSiteSkippedMessage
         {
-            Location = runState.RunLocation
+            Location = RunManager.Instance.RunLocationTargetedBuffer.CurrentLocation
         });
+    }
+
+    private void RequireAvailableRestSite(RunState state, ulong peerId)
+    {
+        if (state.CurrentRoom is not RestSiteRoom)
+            throw new InvalidOperationException("The teammate is not at a rest site.");
+        var reason = GetPendingSelectionReason(RequireBotPlayer(state, peerId));
+        if (reason != null) throw new InvalidOperationException(reason);
     }
 
     public void PurchaseShopEntry(ulong peerId, uint entryId)
     {
         var host = RequireConnectedBot(peerId);
         var runState = RequireRunState();
+#if STS2_PUBLIC
+        PublicMerchant.Purchase(host, runState, peerId, entryId);
+#else
         host.InjectClassMessageFromVirtualPeer(peerId, new MerchantEntryPurchasedMessage
         {
             Location = runState.RunLocation,
             id = entryId
         });
+#endif
     }
 
     public void SelectReward(ulong peerId, int setId, int rewardIndex)
     {
         var host = RequireConnectedBot(peerId);
-        var runState = RequireRunState();
+        RequireActiveRewardSet(peerId, setId);
         host.InjectClassMessageFromVirtualPeer(peerId, new RewardSelectedMessage
         {
-            location = runState.RunLocation,
+            location = RunManager.Instance.RunLocationTargetedBuffer.CurrentLocation,
             setId = setId,
             rewardIndex = rewardIndex
         });
@@ -922,12 +1044,19 @@ public sealed class VirtualTeammateManager
     public void SkipRewardSet(ulong peerId, int setId)
     {
         var host = RequireConnectedBot(peerId);
-        var runState = RequireRunState();
+        RequireActiveRewardSet(peerId, setId);
         host.InjectClassMessageFromVirtualPeer(peerId, new RewardSetSkippedMessage
         {
-            location = runState.RunLocation,
+            location = RunManager.Instance.RunLocationTargetedBuffer.CurrentLocation,
             setId = setId
         });
+    }
+
+    private static void RequireActiveRewardSet(ulong peerId, int setId)
+    {
+        var player = RequireBotPlayer(RequireRunState(), peerId);
+        if (StateObserver.GetTopRewardSet(RunManager.Instance.RewardsSetSynchronizer, player)?.Id != setId)
+            throw new InvalidOperationException($"Reward set {setId} is no longer the active set for teammate {peerId}.");
     }
 
     public void PickTreasureRelic(ulong peerId, int? relicIndex)
@@ -937,11 +1066,12 @@ public sealed class VirtualTeammateManager
         var trSync = RunManager.Instance?.TreasureRoomRelicSynchronizer
             ?? throw new InvalidOperationException("TreasureRoomRelicSynchronizer is not available.");
 
-        int round = TreasureCurrentRoundField != null ? (int)(TreasureCurrentRoundField.GetValue(trSync) ?? 0) : 0;
         SendEnqueueAction(host, peerId, runState, new NetPickRelicAction
         {
             relicIndex = relicIndex,
-            roundIndex = round
+#if !STS2_PUBLIC
+            roundIndex = (int)(TreasureCurrentRoundField?.GetValue(trSync) ?? 0)
+#endif
         });
     }
 
@@ -955,7 +1085,6 @@ public sealed class VirtualTeammateManager
         ulong? selectedPlayerId,
         uint? resumeActionId)
     {
-        var host = RequireConnectedBot(peerId);
         var runState = RequireRunState();
         var player = RequireBotPlayer(runState, peerId);
 
@@ -1090,6 +1219,17 @@ public sealed class VirtualTeammateManager
                 throw new ArgumentException($"Unsupported choice_type '{choiceType}'. Use: combat_cards, canonical_cards, deck_cards, indexes, or player_id.");
         }
 
+        SubmitChoice(peerId, choiceId, result, resumeActionId);
+    }
+
+    internal bool IsLocalModelPeer(ulong peerId) =>
+        _bots.TryGetValue(peerId, out var bot) && bot.ControlMode == TeammateControlMode.LocalModel && IsVirtualPeer(peerId);
+
+    internal void SubmitChoice(ulong peerId, uint choiceId, PlayerChoiceResult result, uint? resumeActionId = null)
+    {
+        var host = RequireConnectedBot(peerId);
+        var runState = RequireRunState();
+        var tracked = PlayerChoiceTracker.Instance.GetChoice(peerId, choiceId);
         uint? actionToResume = resumeActionId ?? tracked?.ActionId ?? PlayerChoiceTracker.Instance.GetPausedActionId(peerId);
         var locationSnapshot = runState.RunLocation;
 
@@ -1099,7 +1239,7 @@ public sealed class VirtualTeammateManager
             result = result.ToNetData()
         });
 
-        if (actionToResume.HasValue)
+        if (actionToResume.HasValue && !IsLocalModelPeer(peerId))
         {
             uint aid = actionToResume.Value;
             // Post resume onto next main-thread tick so PlayerChoiceSynchronizer fulfills WaitForRemoteChoice
@@ -1160,7 +1300,8 @@ public sealed class VirtualTeammateManager
     public ulong ResolveDefaultPeerId(ulong? peerId)
     {
         if (peerId.HasValue) return peerId.Value;
-        var first = _bots.Keys.OrderBy(k => k).FirstOrDefault();
+        var first = _bots.Values.OrderByDescending(bot => bot.ControlMode == TeammateControlMode.Mcp)
+            .ThenBy(bot => bot.PeerId).Select(bot => bot.PeerId).FirstOrDefault();
         if (first == 0)
             throw new InvalidOperationException("No virtual teammate is connected. Call sts2_teammate_join first.");
         return first;

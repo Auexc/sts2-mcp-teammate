@@ -1,11 +1,11 @@
 {
   "id": "Sts2McpTeammate",
-  "name": "STS2 MCP Local Teammate",
-  "author": "Antigravity",
-  "description": "Native in-mod MCP (Streamable HTTP) server with in-game startup menu and floating real-time Antigravity chat overlay, zero external proxy.",
-  "version": "0.4.6",
-  "min_game_version": "0.114.0",
+  "name": "Sts2McpTeammate",
+  "author": "xueluoww, Auexc",
+  "description": "AI 联机队友，支持本地模型、多人版 SpireAdvisor 和 MCP 聊天。仅支持游戏 v0.115.0。",
+  "version": "0.5.1",
+  "min_game_version": "0.115.0",
   "has_pck": false,
   "has_dll": true,
-  "affects_gameplay": false
+  "affects_gameplay": true
 }

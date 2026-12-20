@@ -1,182 +1,77 @@
-# Sts2McpTeammate — 《杀戮尖塔 2》原生内置 MCP AI 联机队友 Mod
+# Sts2McpTeammate
 
-![Version](https://img.shields.io/badge/version-v0.4.6-blue)
-![Game](https://img.shields.io/badge/Slay%20the%20Spire%202-v0.114.0-orange)
-![Protocol](https://img.shields.io/badge/MCP-Streamable%20HTTP%202025--03--26-brightgreen)
-![Zero Proxy](https://img.shields.io/badge/Architecture-Zero%20Proxy%20%7C%20In--Process-purple)
-![License](https://img.shields.io/badge/license-MIT-lightgrey)
+**仅支持 Windows 版《杀戮尖塔 2》v0.115.0** · [下载 v0.5.1](https://github.com/Auexc/sts2-mcp-teammate/releases/tag/v0.5.1) · [详细安装说明](详细安装说明.md)
 
-一个直接运行在《杀戮尖塔 2》（Godot 4 + `.NET 9`）进程内部的 **原生 MCP（Streamable HTTP `2025-03-26`）本地 AI 队友 Mod**。
+开一个多人房间，让 1～3 名本地 AI 队友和你一起爬塔。你也可以邀请真人好友，或通过 MCP 让 Codex、Antigravity 等客户端加入队伍，在游戏里用 F8 和它商量出牌。
 
-**零外部代理 · 零反代进程 · 零双开游戏**：你的 AI（如 Google Antigravity 或任意支持 MCP Streamable HTTP 的客户端）直接连接 `http://127.0.0.1:15529/mcp`，以**单进程内存虚拟玩家（`VirtualPeerNetHost`）**的身份加入你的多人联机房间，和你（以及你的 Steam 真人好友）一起组队爬塔，并可通过**游戏内实时悬浮聊天窗**全程无缝交流，打牌无需切出游戏！
+本项目基于以下两个优秀的开源项目进行二次开发，扩展了本地模型 AI 队友及 SpireAdvisor 多人模式支持。
 
----
+- [xueluoww/sts2-mcp-teammate](https://github.com/xueluoww/sts2-mcp-teammate) — 原生 MCP 联机队友框架
+- [YuuLuo/spire-advisor](https://github.com/YuuLuo/spire-advisor) — AI 决策辅助
+- [YuuLuo/spirenet](https://github.com/YuuLuo/spirenet/releases) — AI 模型权重下载
 
-## 实机效果一览
+感谢原作者为本项目提供的技术基础。[SpireAdvisor 多人适配源码](https://github.com/Auexc/spire-advisor/tree/v1.9.0-coop.1)
 
-| 联机大厅 & 游戏内悬浮窗实时对话 | 局内地图投票 & 实时动作日志 |
-| :---: | :---: |
-| ![联机大厅与悬浮窗](docs/images/lobby-chat.jpg) | ![地图投票与悬浮窗](docs/images/map-vote.jpg) |
+## 复制给 Agent 一键安装
 
-| Act 2 Boss 战协作实况（含右上角悬浮胶囊） | 战后奖励 & 悬浮窗战术播报 |
-| :---: | :---: |
-| ![Act 2 Boss 战实况](docs/images/boss-coop-battle.jpg) | ![战后奖励与悬浮窗](docs/images/boss-loot-chat.jpg) |
+将下方整段话复制给可访问这台电脑的 Agent。默认安装本地模型模式，首次安装需要联网下载权重和推理依赖。
 
-| AI 队友遗物与构筑面板（23 件遗物 + 41 张卡） | 悬浮聊天窗近景 & 快捷战术指令 |
-| :---: | :---: |
-| ![AI 队友遗物与牌组](docs/images/teammate-deck.jpg) | ![悬浮聊天窗近景](docs/images/chat-overlay-detail.png) |
+~~~text
+请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档在我的 Windows 电脑上安装本地模型模式。请检测游戏版本、下载并校验配套整合包，自动准备最新整包权重和推理环境，完成后报告验证结果和游戏内操作步骤。
+~~~
 
-| 人类与 AI 同框挑战 Boss 节点 | 跨幕战报总结 & 上下文管理 |
-| :---: | :---: |
-| ![Boss 节点同框](docs/images/boss-map-node.jpg) | ![跨幕战报总结](docs/images/act-summary.jpg) |
+<details>
+<summary>使用 MCP 对话的另外两种安装方式</summary>
 
----
+**仅 MCP**
 
-## 核心特性
+~~~text
+请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档安装仅 MCP 模式，配置我当前使用的客户端和 sts2-coop-strategist Skill，检查安装结果。
+~~~
 
-- **原生内置 MCP Streamable HTTP（零反代）**：直接由游戏进程内 `HttpListener` 暴露 `http://127.0.0.1:15529/mcp`（健康检查 `GET /health`），无需任何 Python/Node 代理进程或 stdio 桥接。
-- **游戏内启动菜单 + 实时悬浮聊天窗**：
-  - 主菜单注入原生风格入口 **「AI 队友 (Antigravity)」**，默认待机不抢占端口，支持**启动并一键创建多人房**、改端口/昵称、复制配置。
-  - 全局 `CanvasLayer` 可拖拽悬浮胶囊 / 聊天窗，支持 `F8` 一键展开收起、`Shift+F8` 隐藏、`Esc` 退出输入；输入框自动接入 `NHotkeyManager` 屏蔽层，打字绝不误触出牌或结束回合快捷键。
-  - 内置 5 个战术快捷短语按钮与 `✓ 已读` 回执，发消息毫秒级唤醒 AI。
-- **单进程虚拟联机 & 支持 2~3 真人 + 1 AI 混排**：
-  - 通过 Harmony 装饰 `NetHostGameService._netHost`（同时兼容 `SteamHost` 与 `ENetHost`），100% 复用官方联机同步器与校验和系统，支持**新建联机与读档续玩（`LoadRunLobby`）**。
-  - 清单声明 `affects_gameplay: false`，**你当房主即可，Steam 真人好友无需安装本 Mod**，也能直接通过大厅「邀请」进房一起三排/四排。
-- **低延迟与省上下文深度优化（`v0.4.6`）**：
-  - **整回合单次批处理**（`sts2_execute_turn_batch`）：一次 MCP 往返顺序执行药水、出牌、表情、聊天和结束回合，并支持已知牌堆选牌内联预填（如「武装」升级、「头槌」弃牌堆置顶）、目标提前阵亡自动防空放（`target_dead`）。
-  - **战后一键领奖**（`sts2_room_action(kind="claim_rewards")`）：1 轮直接领完金币/空位药水并自动完成三选一拿牌或跳过。
-  - **唯一路线与跨幕自动跟投**：当下一层只有一条路（或 Boss 战后房主已点进入下一幕且奖励已领完）时自动预选，省掉无意义等待轮次（商店房绝不自动离房）。
-  - **共享事件实时同步与动态变量完整导出**：支持共享事件投票（`event_room.votes`）秒级唤醒与 `DynamicVars` 精确文本格式化，彻底告别切出游戏沟通。
-  - **第三方 Mod 泛化自省**：动态读取任意第三方 Mod 新增卡牌/遗物/药水/Buff 文本与关键字，支持与数十个创意工坊 Mod 共存。
+**本地模型与 MCP 混合**
 
----
+~~~text
+请阅读 https://github.com/Auexc/sts2-mcp-teammate/blob/main/详细安装说明.md ，按文档安装混合模式，准备本地模型和多人版 SpireAdvisor，配置我当前使用的 MCP 客户端及配套 Skill，检查安装结果。
+~~~
 
-## 快速安装指南
+</details>
 
-### 方式一：一键自动安装（推荐，最快 30 秒）
+## 双击安装
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/xueluoww/sts2-mcp-teammate/releases/latest) 页面，下载最新版压缩包（如 `Sts2McpTeammate-v0.4.6.zip`）。
-2. 解压到任意文件夹，**双击运行 `一键安装.bat`**。
-3. 脚本会自动完成以下 3 件事（**不改动任何原版游戏文件，且自动备份原配置文件**）：
-   - 自动检测 Steam《杀戮尖塔 2》安装路径，复制 Mod 到 `<游戏目录>\mods\Sts2McpTeammate\`；
-   - 安装配套多人协作策略 Skill 到 `%USERPROFILE%\.gemini\config\skills\sts2-coop-strategist\`；
-   - 自动备份并合并写入 Antigravity 的 `mcp_config.json`（直连 `http://127.0.0.1:15529/mcp`）。
-4. **重启或刷新 Antigravity**（点击对话面板的刷新 MCP / 重开一个新对话），使 `sts2_*` 工具生效。
+1. 退出游戏，从 [Releases](https://github.com/Auexc/sts2-mcp-teammate/releases) 下载 `Sts2McpTeammate-v0.5.1-STS2-v0.115.0.zip`。已有创意工坊版 SpireAdvisor 时先停用并移除同名副本。
+2. 完整解压，双击 `一键安装.bat`，选择本地模型、仅 MCP 或混合模式。游戏版本不匹配时，核对当前版本和支持版本，输入 `y` 可强制安装。其他版本可能无法启动或联机。
+3. 本地模型和混合模式缺少权重时，安装器会列出缺少的角色并打开 [SpireNet 下载页](https://github.com/YuuLuo/spirenet/releases)。按回车自动下载，或手动放入模型后选 `2` 重新扫描。选 `3` 可先装完 Mod，稍后补齐权重。
+4. 从 Steam 启动游戏，允许加载 Mod。在主菜单打开「AI 队友」，设置角色、人数和地图偏好。本地模式点击「重新扫描本地模型」确认权重，保存后创建多人房间。
+5. 使用 MCP 时点击「启动 MCP 服务」，刷新客户端并对它说“加入我的杀戮尖塔 2 多人房间”。
 
-> 如需完全无痕卸载，直接双击压缩包内的 **`一键卸载.bat`** 即可清理 Mod、Skill 并还原配置。
+## 你可以怎样组队
 
-### 方式二：手动安装 / 接入其他 MCP 客户端
+| 功能 | 游戏内体验 |
+|---|---|
+| 本地 AI 队友 | 默认 1 名，可选 0～3 名。模型在本机推理，无需云端模型 API。 |
+| 六角色自由搭配 | 铁甲战士、静默猎手、故障机器人、储君、亡灵契约师、愚者均可选，同一角色可以重复。 |
+| 多人版 SpireAdvisor | 房主查看决策建议和胜率，虚拟队友各自根据所在座位的牌组、手牌和局面决策。 |
+| 真人与 AI 混排 | 在多人房间里邀请好友，给 AI 留出空位。游戏总人数上限为 4 人。 |
+| MCP 对话 | 按 F8 和 MCP 队友讨论集火、格挡、选牌等策略。本地模型队友自主行动，聊天指令只发给 MCP 队友。 |
+| 控制模式 | 每个座位可选本地模型、MCP 或简单规则，地图可跟随房主或独立投票。 |
+| 战斗与其他房间 | 处理出牌、药水、事件、奖励、商店、篝火和宝箱。 |
+| 存档续玩 | 从多人读档大厅恢复队伍，AI 加入可用的存档座位。 |
 
-1. **安装 Mod**：将发布包内的 `mods\Sts2McpTeammate\` 整个文件夹复制到：
-   ```text
-   <Slay the Spire 2 安装目录>\mods\Sts2McpTeammate\
-   ```
-   确认目录内包含 `Sts2McpTeammate.dll` 与 `Sts2McpTeammate.json`。
-2. **（可选，强烈推荐）安装策略 Skill**：将 `skill\sts2-coop-strategist\` 复制到：
-   ```text
-   %USERPROFILE%\.gemini\config\skills\sts2-coop-strategist\
-   ```
-   > 配套 Skill 内含战斗伤害/格挡核算流水线、批量出牌与战后一键领奖规范、多人礼仪和 `/compact` 节奏，能让 AI 队友的打牌水平和速度大幅提升。
-3. **配置 MCP 客户端直连**：在 Antigravity 的 `~/.gemini/antigravity/mcp_config.json`（或任意支持 Streamable HTTP MCP 的客户端配置）中加入：
-   ```json
-   {
-     "mcpServers": {
-       "sts2-teammate": {
-         "url": "http://127.0.0.1:15529/mcp"
-       }
-     }
-   }
-   ```
+## 主菜单 AI 队友设置面板
 
-### 方式三：从源码自行编译与打包
+![主菜单 AI 队友设置面板，显示六个权重已就绪、队友角色、控制模式和地图偏好](docs/images/ai-teammate-settings.jpg)
 
-环境要求：Windows + Visual Studio 2022（含 Roslyn `csc.exe`）+ 已安装的《杀戮尖塔 2》（`.NET 9` 引用直接从游戏自带的 `data_sts2_windows_x86_64\` 读取）。
+## 设置与排障
 
-```powershell
-# 1. 仅编译（输出到 dist\Sts2McpTeammate\）
-.\build.ps1 -GameDir "D:\steam\steamapps\common\Slay the Spire 2"
+- 队友配置在 `%LOCALAPPDATA%\Sts2McpTeammate\config.json`。六个角色的 `.pt` 文件直接放在 `%LOCALAPPDATA%\SpireAdvisor\models\`。
+- 本地模型需使用整合包内的 SpireAdvisor 多人版、`server` 和 `vocab`。官方单人版缺少队友推理接口。
+- MCP 默认端点为 `http://127.0.0.1:15529/mcp`。按 F8 展开或收起聊天，Shift+F8 隐藏，Esc 退出输入。客户端可安装[联机策略 Skill](skill/sts2-coop-strategist/SKILL.md)。
+- 退出游戏后双击 `一键卸载.bat` 恢复备份。安装、卸载、更新和排障见[详细安装说明](详细安装说明.md)。
+- [反馈问题](https://github.com/Auexc/sts2-mcp-teammate/issues)时，请附上游戏和 Mod 版本、队伍构成、发生问题的房间及复现步骤。
 
-# 2. 编译并直接安装到游戏 mods 目录
-.\build.ps1 -GameDir "D:\steam\steamapps\common\Slay the Spire 2" -Install
-
-# 3. 编译并生成完整发布目录与 ZIP 安装包（输出到 release\）
-.\package.ps1 -GameDir "D:\steam\steamapps\common\Slay the Spire 2"
-```
-
----
-
-## 保姆级开玩流程
-
-1. **启动游戏并加载 Mod**：打开 Steam 启动《杀戮尖塔 2》，首次加载 Mod 时按游戏提示允许加载自定义 Mod。
-2. **开启内置 MCP 服务并建房**：
-   - 在游戏主菜单点击新增的 **「AI 队友 (Antigravity)」** 按钮；
-   - 点击 **「启动并一键创建多人房」**（自动启动本地 `15529` 端口、呼出悬浮聊天窗并直接进入多人主机大厅）；
-   - 如果要和真人好友一起三排/四排，直接在大厅点 **「邀请」** 拉好友进房即可（好友无需装本 Mod）。
-   - 如果要接续上次的多人存档，点击「仅启动 MCP 服务」，再从游戏正常入口点 **多人游戏 → 继续联机存档** 即可。
-3. **唤醒 AI 队友入队**：
-   - 在 Antigravity 中新开一个专用对话，发送一句：
-     > **“进入杀戮尖塔 2 队友模式，选铁甲战士进房跟我一起打，开局后全程在游戏内悬浮窗沟通”**
-   - 几秒后 AI 会自动加入大厅、选好角色、点准备，并在游戏内悬浮聊天窗里向你打招呼。
-4. **全程不切屏协作爬塔**：
-   - 房主点「开始游戏」发车，之后**全程留在游戏画面里即可**；
-   - 按 **`F8`** 随时展开/收起悬浮聊天窗，直接打字或点快捷短语（如`这回合怎么打?`、`先别结束回合`、`帮我挡一下`）指挥队友；
-   - **长局防降智小贴士**：每打完一幕进入 Act 2 / Act 3 的间隙，可以在 Antigravity 对话里发一次 `/compact` 压缩历史上下文，再继续爬下一幕，决策质量会一直保持巅峰。
-
----
-
-## 快捷键与配置文件
-
-### 局内快捷键
-
-| 快捷键 | 作用 |
-| --- | --- |
-| `F8` | 展开 / 最小化（胶囊态）游戏内悬浮聊天窗 |
-| `Shift + F8` | 完全隐藏 / 重新显示悬浮聊天窗 |
-| `Enter` | 在输入框聚焦时发送消息（自动屏蔽游戏热键） |
-| `Esc` | 退出聊天输入框焦点，恢复游戏操作 |
-
-### 配置文件（`%LOCALAPPDATA%\Sts2McpTeammate\config.json`）
-
-也可直接在游戏主菜单「AI 队友」面板或悬浮窗右上角「设置」中可视化修改：
-
-```json
-{
-  "Port": 15529,
-  "BindHost": "127.0.0.1",
-  "DefaultTeammateName": "Antigravity",
-  "AutoAcceptLobbySync": true,
-  "AutoStartServer": false,
-  "ShowOverlayOnStart": true,
-  "ShowActionLogsInChat": true,
-  "AutoVoteSinglePath": true
-}
-```
-
-| 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `Port` / `BindHost` | `15529` / `127.0.0.1` | 原生 MCP HTTP 监听地址 |
-| `DefaultTeammateName` | `"Antigravity"` | 虚拟队友在游戏内显示的昵称 |
-| `AutoStartServer` | `false` | 是否在进入游戏主菜单时自动启动 MCP 端口（默认待机） |
-| `ShowOverlayOnStart` | `true` | 启动服务后是否自动显示右上角悬浮胶囊 |
-| `ShowActionLogsInChat` | `true` | 是否在悬浮窗内实时打印 AI 的出牌、用药水、投票等动作日志 |
-| `AutoVoteSinglePath` | `true` | 下一层只有唯一路线、或 Boss 战后房主已点跨幕且奖励领完时自动预选跟投 |
-
----
-
-## 常见问题与排障
-
-- **Q：AI 说连接 `127.0.0.1:15529` 被拒绝？**
-  - Mod 默认待机不自启端口。请先在游戏主菜单点击 **「AI 队友 (Antigravity)」→「启动 MCP 服务」**，或在设置中勾选开机自启。
-- **Q：Antigravity 里看不到 `sts2_*` 工具？**
-  - 检查 `%USERPROFILE%\.gemini\antigravity\mcp_config.json` 中是否已有 `"sts2-teammate": { "url": "http://127.0.0.1:15529/mcp" }`，然后点击客户端的刷新 MCP 配置或重开一次对话。
-- **Q：开局卡在涅奥房间离不开？**
-  - 请检查是否安装了 **`MpLib`**（如 `MpLib v0.0.5`）。实测 `MpLib` 会跳过非本机虚拟队友的涅奥回放导致离房死锁，在游戏模组管理中暂时禁用 `MpLib` 即可（本 Mod 也会在启动时自动给出兼容提示）。
-- **Q：开了多个 Antigravity 对话导致抢控制权怎么办？**
-  - 本 Mod 内置**主控会话锁**，同一时间只有一个对话控制队友。若需切换当前对话接管，让该对话调用 `sts2_claim_session` 即可。
-
----
-
-## 暴露的 17 个原生 MCP 工具一览
+<details>
+<summary>18 个原生 MCP 工具</summary>
 
 | 工具名 | 作用 |
 | --- | --- |
@@ -197,42 +92,35 @@
 | `sts2_chat_read` | 读取游戏内悬浮窗消息并回写 `✓ 已读` 回执 |
 | `sts2_claim_session` | 声明当前对话为主控会话，防止多窗口串台 |
 | `sts2_inspect_mods` | 自省当前加载的全部第三方 Mod 清单与动态扩展工具 |
+| `sts2_local_model` | 查看本地模型服务、重新扫描权重或切换单个队友控制模式 |
 
----
+</details>
 
-## 目录结构
+## 从源码构建
 
-```text
-Sts2McpTeammate/
-├── src/
-│   ├── ModEntry.cs               # Mod 入口、配置持久化、按需启停
-│   ├── McpHttpServer.cs          # 原生 MCP Streamable HTTP 服务端与主控会话锁
-│   ├── McpToolRegistry.cs        # 17 个原生 MCP 工具、批处理与一键领奖引擎
-│   ├── McpExtensionRegistry.cs   # 第三方桥接 Mod 运行时动态扩展口
-│   ├── MainThreadDispatcher.cs   # HTTP 线程 -> Godot 主线程安全派发器
-│   ├── VirtualPeerNetHost.cs     # NetHost 装饰器（单进程内存虚拟 Peer）
-│   ├── VirtualTeammateManager.cs # 虚拟队友动作注入、协议应答与自动跟投
-│   ├── PlayerChoiceTracker.cs    # 异步 PlayerChoice 候选采集与暂停动作追踪
-│   ├── StateObserver.cs          # 引擎级战斗伤害预计算、精简快照与 Mod 自省
-│   ├── HarmonyPatches.cs         # Harmony 钩子（联机、选牌、事件/地图/跨幕同步）
-│   ├── TeammateChatHub.cs        # 进程内双向聊天队列与已读回执
-│   ├── MainMenuIntegration.cs    # 主菜单原生入口与一键建房
-│   └── InGameOverlayUi.cs        # 全局悬浮胶囊、聊天窗与启动控制面板
-├── scripts/
-│   ├── install.ps1               # 一键安装脚本（自动探测 Steam、备份配置）
-│   └── uninstall.ps1             # 一键卸载还原脚本
-├── skill/sts2-coop-strategist/   # 配套 AI 多人协作策略手册 Skill
-├── docs/images/                  # 实机运行截图
-├── build.ps1                     # Roslyn .NET 9 编译脚本
-├── package.ps1                   # 一键打包发布脚本
-├── Sts2McpTeammate.json          # STS2 Mod 清单
-└── test_mcp.py                   # 本地 MCP 冒烟测试脚本
-```
+准备 Windows、.NET 9 或更高版本 SDK、游戏 v0.115.0 及两个仓库。队友项目使用本机游戏程序集。整合包构建时会在本地生成供顾问编译使用的引用。
 
----
+~~~powershell
+git clone --branch v0.5.1 https://github.com/Auexc/sts2-mcp-teammate.git
+git clone --branch v1.9.0-coop.1 https://github.com/Auexc/spire-advisor.git
+Set-Location .\sts2-mcp-teammate
+.\package.ps1 -GameDir '你的游戏根目录' -AdvisorRoot ..\spire-advisor
+~~~
+
+仅编译队友 Mod 可执行 `.\build.ps1 -GameDir '你的游戏根目录'`。完整发行包及 SHA-256 校验文件输出到 `release`。
+
+## 许可证
+
+本项目沿用 [MIT](LICENSE) 许可证。整合包附带原项目和 [SpireAdvisor](https://github.com/YuuLuo/spire-advisor/blob/v1.9.0/LICENSE) 的版权及许可声明。
+
+<details>
+<summary>版本记录</summary>
 
 ## 更新日志（近期）
 
+- **`v0.5.1`** 适配游戏 v0.115.0 和 SpireAdvisor v1.9.0 多人版。队友连接会跟随托管服务切换端口，检查多人推理能力，并使用当前游戏版本初始化观测帧。
+- **`v0.5.0`**：加入 SpireAdvisor 本地模型队友桥接。支持按座位编码多人观测、调用本地 TCP 推理服务并映射战斗、地图、事件、奖励、商店和宝箱动作。加入本地服务生命周期管理、角色权重扫描、MCP 断开后的本地模式保持和简单规则切换。
+- **`v0.4.7`**：修复多人篝火转场黑屏。队友会等当前选择和奖励结算完再投票。微型帐篷还有可用选项时，可继续使用，或用 `rest_skip` 明确离开。
 - **`v0.4.6`**：
   - 共享事件（`event_room`）新增 `votes` 实时暴露队友投票状态并挂钩即时唤醒（含宝箱投票唤醒）；
   - 新增 `SafeEventLoc` 非侵入式注入 `EventModel.DynamicVars`，彻底修复事件动态数值导出与本地化格式化报错；
@@ -245,3 +133,5 @@ Sts2McpTeammate/
   - `sts2_room_action` 新增 `claim_rewards` 一步领奖选牌（战后耗时从 3 轮压至 1 轮）；
   - `sts2_execute_turn_batch` 支持 `choice_combat_card_ids` 已知牌堆内联预选与动态选牌弹窗捕捉；
   - 紧凑快照新增精简 `discard_pile`/`draw_pile` 摘要。
+
+</details>

@@ -10,7 +10,7 @@ using MegaCrit.Sts2.Core.Runs;
 namespace Sts2McpTeammate;
 
 /// <summary>
-/// Injects a native-styled "AI 队友 (Antigravity)" menu entry into Slay the Spire 2's Main Menu
+/// Injects a native-styled "AI 队友" menu entry into Slay the Spire 2's Main Menu
 /// and provides one-click multiplayer hosting helpers.
 /// </summary>
 public static class MainMenuIntegration
@@ -166,8 +166,12 @@ public static class MainMenuIntegration
                 return false;
             }
 
+#if STS2_PUBLIC
+            mpSubmenu.FastHost(GameMode.Standard);
+#else
             mpSubmenu.FastHost(GameMode.Standard, false);
-            TeammateChatHub.Instance.AddSystemLog("已一键创建标准多人房，等待 Antigravity 加入大厅。");
+#endif
+            TeammateChatHub.Instance.AddSystemLog("已一键创建标准多人房，等待队友加入大厅。");
             message = "已启动 MCP 服务并正在创建多人房间…";
             return true;
         }
@@ -198,7 +202,7 @@ public static class MainMenuIntegration
         {
             string labelText = ModEntry.IsServerRunning
                 ? "AI 队友 · 运行中"
-                : "AI 队友 (Antigravity)";
+                : "AI 队友";
             if (btn.label != null && GodotObject.IsInstanceValid(btn.label))
             {
                 btn.label.SetTextAutoSize(labelText);

@@ -12,6 +12,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Models;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Logging;
@@ -31,6 +32,9 @@ public static class HarmonyPatches
 {
     public static void Apply(Harmony harmony)
     {
+#if STS2_PUBLIC
+        PublicMerchant.Apply(harmony);
+#endif
         PatchSafe(harmony, typeof(NetHostGameService), "StartENetHost",
             postfix: nameof(OnHostStarted));
         PatchSafe(harmony, typeof(NetHostGameService), "StartSteamHost",
@@ -55,6 +59,10 @@ public static class HarmonyPatches
             postfix: nameof(OnReserveChoiceId));
         PatchSafe(harmony, typeof(PlayerChoiceSynchronizer), "OnReceivePlayerChoice",
             postfix: nameof(OnReceivePlayerChoice));
+        PatchSafe(harmony, typeof(GenericHookGameAction), nameof(GenericHookGameAction.SetChoiceContext),
+            postfix: nameof(OnHookChoiceAssigned));
+        PatchSafe(harmony, typeof(GameAction), nameof(GameAction.WaitForActionToResumeExecutingAfterPlayerChoice),
+            postfix: nameof(OnChoiceFinished));
         PatchSafe(harmony, typeof(ActionQueueSet), "PauseActionForPlayerChoice",
             postfix: nameof(OnActionPausedForChoice));
         PatchSafe(harmony, typeof(ActionQueueSet), "ResumeActionWithoutSynchronizing",
@@ -96,8 +104,10 @@ public static class HarmonyPatches
         PatchSafe(harmony, typeof(NMainMenu), "_Ready",
             postfix: nameof(OnMainMenuReady));
 
+#if !STS2_PUBLIC
         PatchSafe(harmony, typeof(MapSelectionSynchronizer), "OnLocalPlayerVotedFor",
             postfix: nameof(OnMapVoteChanged));
+#endif
         PatchSafe(harmony, typeof(MapSelectionSynchronizer), "PlayerVotedForMapCoord",
             postfix: nameof(OnMapVoteChanged));
         PatchSafe(harmony, typeof(ActChangeSynchronizer), "OnPlayerReady",
@@ -106,6 +116,10 @@ public static class HarmonyPatches
             postfix: nameof(OnSharedEventVoteChanged));
         PatchSafe(harmony, typeof(EventSynchronizer), "ChooseLocalOption",
             postfix: nameof(OnSharedEventVoteChanged));
+        PatchSafe(harmony, typeof(MendRestSiteOption), nameof(MendRestSiteOption.OnSelect),
+            prefix: nameof(OnMendStarted));
+        PatchSafe(harmony, typeof(RestSiteSynchronizer), "ChooseOption",
+            postfix: nameof(OnRestOptionStarted));
         PatchSafe(harmony, typeof(TreasureRoomRelicSynchronizer), "OnPicked",
             postfix: nameof(OnTreasureVoteChanged));
         PatchSafe(harmony, typeof(TreasureRoomRelicSynchronizer), "PickRelicLocally",
@@ -118,6 +132,18 @@ public static class HarmonyPatches
 
         Log.Info($"[{ModEntry.ModId}] Harmony patches installed.", 0);
     }
+
+    private static readonly PropertyInfo RestOptionOwner = AccessTools.Property(typeof(RestSiteOption), "Owner");
+
+    private static void OnMendStarted(MendRestSiteOption __instance)
+    {
+        if (RestOptionOwner.GetValue(__instance) is Player player && VirtualTeammateManager.Instance.IsVirtualPeer(player.NetId))
+            PlayerChoiceTracker.Instance.RecordSelectionHint(player.NetId, null, PlayerChoiceTracker.MendSource,
+                "Choose a teammate to mend", 0, 1, true, PlayerChoiceType.Player, null);
+    }
+
+    private static void OnRestOptionStarted(Player player, Task<bool> __result) =>
+        VirtualTeammateManager.Instance.TrackRestOption(player, __result);
 
     private static void PatchSafe(Harmony harmony, Type targetType, string methodName, string? prefix = null, string? postfix = null, string? finalizer = null)
     {
@@ -297,6 +323,33 @@ public static class HarmonyPatches
     {
         if (action?.Id is uint aid)
             PlayerChoiceTracker.Instance.RecordPausedAction(action.OwnerId, aid);
+    }
+
+    private static void OnHookChoiceAssigned(GenericHookGameAction __instance)
+    {
+        // A real client enqueues its own hook after the game attaches the choice context.
+        // This is also how choices initiated by another player's card or potion reach the recipient.
+        if (VirtualTeammateManager.Instance.IsLocalModelPeer(__instance.OwnerId))
+            MegaCrit.Sts2.Core.Runs.RunManager.Instance.ActionQueueSynchronizer.RequestEnqueueHookAction(__instance);
+    }
+
+    private static void OnChoiceFinished(GameAction __instance)
+    {
+        var mgr = VirtualTeammateManager.Instance;
+        ulong peerId = __instance.OwnerId;
+        if (__instance.Id is not uint actionId || !mgr.IsLocalModelPeer(peerId)) return;
+        var tracker = PlayerChoiceTracker.Instance;
+        // The engine also reserves IDs for forced choices (e.g. Hologram with only one discard).
+        // Those never send a PlayerChoiceMessage, but their action still waits for its owner's resume.
+        foreach (var choice in tracker.GetPendingForPeer(peerId).Where(p => p.ActionId == actionId))
+            tracker.OnChoiceResolved(peerId, choice.ChoiceId);
+        var run = VirtualTeammateManager.GetCurrentRunState();
+        MainThreadDispatcher.Post(() =>
+        {
+            if (run != null && VirtualTeammateManager.GetCurrentRunState() == run &&
+                tracker.GetPausedActionId(peerId) == actionId && mgr.IsLocalModelPeer(peerId))
+                MegaCrit.Sts2.Core.Runs.RunManager.Instance.ActionQueueSynchronizer.RequestResumeActionAfterPlayerChoice(__instance);
+        });
     }
 
     private static void OnActionResumedWithoutSync(uint id)
@@ -564,8 +617,9 @@ public static class HarmonyPatches
 
     private static void OnMapVoteChanged()
     {
+        bool followedHost = VirtualTeammateManager.Instance.TryFollowHostMapVoteForAllBots("human_map_vote");
         bool autoVoted = VirtualTeammateManager.Instance.TryAutoVoteSinglePathForAllBots("human_map_vote");
-        if (!autoVoted)
+        if (!followedHost && !autoVoted)
             VirtualTeammateManager.Instance.NotifyStateChanged("map_vote_changed");
     }
 

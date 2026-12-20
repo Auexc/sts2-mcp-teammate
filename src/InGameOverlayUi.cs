@@ -13,7 +13,7 @@ namespace Sts2McpTeammate;
 /// Persistent in-game Godot UI built purely from built-in Godot nodes (no custom Node subclasses,
 /// avoiding Godot.SourceGenerators dependency). Provides:
 /// 1. Startup / Launcher & Config modal (opened from Main Menu "AI 队友" button or overlay settings icon)
-/// 2. Draggable real-time Antigravity floating chat window + minimized status pill (F8 toggle)
+/// 2. Draggable real-time MCP floating chat window + minimized status pill (F8 toggle)
 /// </summary>
 public sealed class InGameOverlayUi
 {
@@ -62,12 +62,28 @@ public sealed class InGameOverlayUi
     private CheckButton? _autoStartCheck;
     private CheckButton? _showOverlayCheck;
     private CheckButton? _showActionLogCheck;
+    private LineEdit? _localCountInput;
+    private LineEdit? _localModelsDirInput;
+    private CheckButton? _localAutoStartCheck;
+    private readonly List<OptionButton> _slotRoleInputs = new();
+    private readonly List<OptionButton> _slotModeInputs = new();
+    private readonly List<OptionButton> _slotMapInputs = new();
 
     private bool _overlayVisible;
     private bool _chatExpanded;
     private bool _chatDirty = true;
     private bool _subscribed;
     private readonly List<LineEdit> _trackedInputs = new();
+
+    private static readonly string[] LocalRoleIds =
+    {
+        "IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL"
+    };
+
+    private static readonly string[] LocalRoleLabels =
+    {
+        "铁甲战士", "静默猎手", "故障机器人", "储君", "亡灵契约师", "愚者"
+    };
 
     public bool IsOverlayVisible => _overlayVisible;
     public bool IsChatExpanded => _chatExpanded;
@@ -317,7 +333,7 @@ public sealed class InGameOverlayUi
 
         _pillTextLabel = new Label
         {
-            Text = "Antigravity · 未启动",
+            Text = "AI 队友 · 未启动",
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         _pillTextLabel.AddThemeFontSizeOverride("font_size", 14);
@@ -391,7 +407,7 @@ public sealed class InGameOverlayUi
 
         _chatTitleLabel = new Label
         {
-            Text = "Antigravity 队友聊天窗",
+            Text = "AI 队友聊天窗",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
@@ -506,7 +522,7 @@ public sealed class InGameOverlayUi
 
         _chatInput = new LineEdit
         {
-            PlaceholderText = "直接跟 Antigravity 说话… (Enter 发送, Esc 退出输入)",
+            PlaceholderText = "直接跟 AI 队友 说话… (Enter 发送, Esc 退出输入)",
             ClearButtonEnabled = true,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0, 36)
@@ -600,7 +616,7 @@ public sealed class InGameOverlayUi
 
         var title = new Label
         {
-            Text = $"AI 队友启动菜单 · Antigravity (v{ModEntry.ModVersion})",
+            Text = $"AI 队友设置 (v{ModEntry.ModVersion})",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
         };
         title.AddThemeFontSizeOverride("font_size", 20);
@@ -613,7 +629,7 @@ public sealed class InGameOverlayUi
 
         var desc = new Label
         {
-            Text = "原生内置 MCP Streamable HTTP 服务端（零反代、零外部桥接）。开启服务后，在 Antigravity 中直连本端点，即可联机并直接通过游戏内悬浮窗实时对话。",
+            Text = "本地队友使用对应角色的模型自主行动。连接外部 AI 客户端时，请先启动 MCP 服务。",
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
         desc.AddThemeFontSizeOverride("font_size", 13);
@@ -723,7 +739,7 @@ public sealed class InGameOverlayUi
         var nameLbl = new Label { Text = "默认 AI 队友昵称" };
         nameLbl.AddThemeFontSizeOverride("font_size", 13);
         nameCol.AddChild(nameLbl);
-        _nameInput = new LineEdit { PlaceholderText = "Antigravity", CustomMinimumSize = new Vector2(0, 32) };
+        _nameInput = new LineEdit { PlaceholderText = "AI 队友", CustomMinimumSize = new Vector2(0, 32) };
         RegisterHotkeyIsolatedInput(_nameInput);
         nameCol.AddChild(_nameInput);
         cfgGrid.AddChild(nameCol);
@@ -753,6 +769,107 @@ public sealed class InGameOverlayUi
             RefreshChatTranscript();
         };
         vbox.AddChild(_showActionLogCheck);
+
+        var localHeader = new Label { Text = "本地模型队友（SpireAdvisor）" };
+        localHeader.AddThemeFontSizeOverride("font_size", 15);
+        vbox.AddChild(localHeader);
+
+        EnsureLocalSlotConfig(3);
+        _slotRoleInputs.Clear();
+        _slotModeInputs.Clear();
+        _slotMapInputs.Clear();
+        for (int i = 0; i < 3; i++)
+        {
+            var slot = ModEntry.Config.LocalTeammateSlots[i];
+            var slotRow = new HBoxContainer();
+            slotRow.AddThemeConstantOverride("separation", 8);
+            vbox.AddChild(slotRow);
+            slotRow.AddChild(new Label { Text = $"槽位 {i + 1}", CustomMinimumSize = new Vector2(54, 0) });
+
+            var role = new OptionButton { CustomMinimumSize = new Vector2(150, 32) };
+            for (int roleIndex = 0; roleIndex < LocalRoleLabels.Length; roleIndex++)
+                role.AddItem(LocalRoleLabels[roleIndex]);
+            role.Selected = FindLocalRoleIndex(slot.Role);
+            _slotRoleInputs.Add(role);
+            slotRow.AddChild(role);
+
+            var mode = new OptionButton { CustomMinimumSize = new Vector2(145, 32) };
+            mode.AddItem("MCP");
+            mode.AddItem("本地模型");
+            mode.AddItem("简单规则");
+            mode.Selected = (int)slot.ControlMode;
+            _slotModeInputs.Add(mode);
+            slotRow.AddChild(mode);
+
+            var map = new OptionButton { CustomMinimumSize = new Vector2(145, 32) };
+            map.AddItem("跟随房主地图");
+            map.AddItem("自主地图投票");
+            map.Selected = (int)slot.MapMode;
+            _slotMapInputs.Add(map);
+            slotRow.AddChild(map);
+        }
+
+        var localGrid = new HBoxContainer();
+        localGrid.AddThemeConstantOverride("separation", 12);
+        vbox.AddChild(localGrid);
+
+        var localCountCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        localCountCol.AddChild(new Label { Text = "本地队友数量（0~3）" });
+        _localCountInput = new LineEdit { PlaceholderText = "1", CustomMinimumSize = new Vector2(0, 32) };
+        RegisterHotkeyIsolatedInput(_localCountInput);
+        localCountCol.AddChild(_localCountInput);
+        localGrid.AddChild(localCountCol);
+
+        var localDirCol = new VBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = 1.5f
+        };
+        localDirCol.AddChild(new Label { Text = "模型目录" });
+        _localModelsDirInput = new LineEdit { PlaceholderText = "默认 %LOCALAPPDATA%\\SpireAdvisor\\models", CustomMinimumSize = new Vector2(0, 32) };
+        RegisterHotkeyIsolatedInput(_localModelsDirInput);
+        localDirCol.AddChild(_localModelsDirInput);
+        localGrid.AddChild(localDirCol);
+
+        _localAutoStartCheck = new CheckButton { Text = "本地模式自动启动 / 复用 SpireAdvisor 服务" };
+        _localAutoStartCheck.Toggled += val =>
+        {
+            ModEntry.Config.LocalModelAutoStart = val;
+            ModEntry.SaveConfig();
+        };
+        vbox.AddChild(_localAutoStartCheck);
+
+        var localActionRow = new HBoxContainer();
+        localActionRow.AddThemeConstantOverride("separation", 10);
+        vbox.AddChild(localActionRow);
+        var rescanLocalBtn = MakeNeutralButton("重新扫描本地模型");
+        rescanLocalBtn.Pressed += () =>
+        {
+            SetLauncherFeedback("正在扫描本地模型并检查 SpireAdvisor 推理服务…", false);
+            _ = LocalTeammateRuntime.Instance.RescanAsync().ContinueWith(t =>
+            {
+                MainThreadDispatcher.Post(() =>
+                {
+                    var snap = t.IsCompletedSuccessfully ? t.Result : null;
+                    SetLauncherFeedback(snap?.Connected == true
+                        ? $"{snap.Detail}，发现 {snap.Models.Count} 个权重。"
+                        : $"本地服务未就绪：{snap?.Detail ?? "扫描失败"}", snap?.Connected != true);
+                    RefreshStatusUi();
+                });
+            });
+        };
+        localActionRow.AddChild(rescanLocalBtn);
+        var simpleRuleBtn = MakeNeutralButton("全部本地队友切换简单规则");
+        simpleRuleBtn.Pressed += () =>
+        {
+            foreach (var bot in VirtualTeammateManager.Instance.GetBots())
+            {
+                bot.ControlMode = TeammateControlMode.SimpleRule;
+                bot.LocalModelState = "SimpleRule";
+            }
+            SetLauncherFeedback("已切换当前虚拟队友到简单规则。", false);
+        };
+        localActionRow.AddChild(simpleRuleBtn);
 
         var saveRow = new HBoxContainer();
         saveRow.AddThemeConstantOverride("separation", 10);
@@ -813,6 +930,20 @@ public sealed class InGameOverlayUi
             _showOverlayCheck.SetPressedNoSignal(ModEntry.Config.ShowOverlayOnStart);
         if (_showActionLogCheck != null && GodotObject.IsInstanceValid(_showActionLogCheck))
             _showActionLogCheck.SetPressedNoSignal(ModEntry.Config.ShowActionLogsInChat);
+        if (_localCountInput != null && GodotObject.IsInstanceValid(_localCountInput))
+            _localCountInput.Text = ModEntry.Config.LocalModelTeammateCount.ToString();
+        if (_localModelsDirInput != null && GodotObject.IsInstanceValid(_localModelsDirInput))
+            _localModelsDirInput.Text = ModEntry.Config.LocalModelModelsDirectory;
+        if (_localAutoStartCheck != null && GodotObject.IsInstanceValid(_localAutoStartCheck))
+            _localAutoStartCheck.SetPressedNoSignal(ModEntry.Config.LocalModelAutoStart);
+        EnsureLocalSlotConfig(3);
+        for (int i = 0; i < _slotRoleInputs.Count && i < 3; i++)
+        {
+            var slot = ModEntry.Config.LocalTeammateSlots[i];
+            if (GodotObject.IsInstanceValid(_slotRoleInputs[i])) _slotRoleInputs[i].Selected = FindLocalRoleIndex(slot.Role);
+            if (GodotObject.IsInstanceValid(_slotModeInputs[i])) _slotModeInputs[i].Selected = (int)slot.ControlMode;
+            if (GodotObject.IsInstanceValid(_slotMapInputs[i])) _slotMapInputs[i].Selected = (int)slot.MapMode;
+        }
     }
 
     private void SaveLauncherConfigFields(bool restartIfRunning)
@@ -831,6 +962,24 @@ public sealed class InGameOverlayUi
             string nm = _nameInput.Text.Trim();
             if (!string.IsNullOrEmpty(nm))
                 ModEntry.Config.DefaultTeammateName = nm;
+        }
+
+        if (_localCountInput != null && GodotObject.IsInstanceValid(_localCountInput)
+            && int.TryParse(_localCountInput.Text.Trim(), out int localCount))
+            ModEntry.Config.LocalModelTeammateCount = Math.Clamp(localCount, 0, 3);
+        if (_localModelsDirInput != null && GodotObject.IsInstanceValid(_localModelsDirInput))
+            ModEntry.Config.LocalModelModelsDirectory = _localModelsDirInput.Text.Trim();
+
+        EnsureLocalSlotConfig(3);
+        for (int i = 0; i < 3 && i < _slotRoleInputs.Count; i++)
+        {
+            var slot = ModEntry.Config.LocalTeammateSlots[i];
+            if (GodotObject.IsInstanceValid(_slotRoleInputs[i]))
+                slot.Role = LocalRoleIds[Math.Clamp(_slotRoleInputs[i].Selected, 0, LocalRoleIds.Length - 1)];
+            if (GodotObject.IsInstanceValid(_slotModeInputs[i]))
+                slot.ControlMode = (TeammateControlMode)Math.Clamp(_slotModeInputs[i].Selected, 0, 2);
+            if (GodotObject.IsInstanceValid(_slotMapInputs[i]))
+                slot.MapMode = (TeammateMapMode)Math.Clamp(_slotMapInputs[i].Selected, 0, 1);
         }
 
         ModEntry.SaveConfig();
@@ -855,6 +1004,31 @@ public sealed class InGameOverlayUi
         _launcherFeedbackLabel.Text = text;
         _launcherFeedbackLabel.AddThemeColorOverride("font_color",
             isError ? new Color(1.0f, 0.45f, 0.45f) : new Color(0.45f, 0.90f, 0.65f));
+    }
+
+    private static void EnsureLocalSlotConfig(int count)
+    {
+        ModEntry.Config.LocalTeammateSlots ??= new List<LocalTeammateSlotConfig>();
+        while (ModEntry.Config.LocalTeammateSlots.Count < count)
+        {
+            int slot = ModEntry.Config.LocalTeammateSlots.Count;
+            ModEntry.Config.LocalTeammateSlots.Add(new LocalTeammateSlotConfig
+            {
+                Slot = slot,
+                Name = $"本地队友 {slot + 1}",
+                Role = slot == 0 ? "DEFECT" : "IRONCLAD"
+            });
+        }
+    }
+
+    private static int FindLocalRoleIndex(string? role)
+    {
+        for (int i = 0; i < LocalRoleIds.Length; i++)
+        {
+            if (string.Equals(LocalRoleIds[i], role?.Trim(), StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return 0;
     }
 
     private void SendPlayerMessageFromUi(string rawText)
@@ -915,25 +1089,25 @@ public sealed class InGameOverlayUi
         {
             dotColor = new Color(0.32f, 0.88f, 1.0f);
             shortState = "思考/操作中";
-            detailedState = $"Antigravity{sessionTag} 正在执行：{FormatToolLabel(snap.CurrentTool)}";
+            detailedState = $"AI 队友{sessionTag} 正在执行：{FormatToolLabel(snap.CurrentTool)}";
         }
         else if (snap.IsWaitingForChange)
         {
             dotColor = new Color(0.30f, 0.92f, 0.58f);
             shortState = "实时在线";
-            detailedState = $"Antigravity{sessionTag} 实时待命中 · 发消息将毫秒级送达";
+            detailedState = $"AI 队友{sessionTag} 实时待命中 · 发消息将毫秒级送达";
         }
         else if (snap.IsRecentlyActive)
         {
             dotColor = new Color(0.55f, 0.92f, 0.45f);
             shortState = "已连接";
-            detailedState = $"Antigravity{sessionTag} 已连接（累计 {snap.TotalToolCalls} 次调用）";
+            detailedState = $"AI 队友{sessionTag} 已连接（累计 {snap.TotalToolCalls} 次调用）";
         }
         else
         {
             dotColor = new Color(0.98f, 0.76f, 0.30f);
             shortState = "等待连接";
-            detailedState = $"监听中 {ModEntry.EndpointUrl} · 等待 Antigravity 连入";
+            detailedState = $"监听中 {ModEntry.EndpointUrl} · 等待 AI 队友 连入";
         }
 
         // Update Pill
@@ -966,10 +1140,15 @@ public sealed class InGameOverlayUi
                 : "";
             if (_launcherStatusLabel != null && GodotObject.IsInstanceValid(_launcherStatusLabel))
             {
+                var localSnap = LocalTeammateRuntime.Instance.Service?.Snapshot;
+                string localState = localSnap == null
+                    ? "本地模型：未检查"
+                    : $"本地模型：{localSnap.State}（{localSnap.Models.Count} 个权重）";
                 _launcherStatusLabel.Text =
                     $"服务状态：{(snap.IsRunning ? "运行中" : "已停止")}    |    连接状态：{shortState}    |    主控会话：{primaryLabel}\n" +
                     $"原生 MCP 地址：{ModEntry.EndpointUrl}\n" +
-                    $"已接入虚拟队友：{botCount} 人    |    快捷键：F8 展开/收起聊天窗，Shift+F8 隐藏{warnBlock}";
+                    $"已接入虚拟队友：{botCount} 人    |    {localState}\n" +
+                    $"快捷键：F8 展开/收起聊天窗，Shift+F8 隐藏{warnBlock}";
             }
 
             if (_launcherStartStopBtn != null && GodotObject.IsInstanceValid(_launcherStartStopBtn))
@@ -994,9 +1173,9 @@ public sealed class InGameOverlayUi
         var sb = new StringBuilder();
         if (entries.Count == 0)
         {
-            sb.AppendLine("[color=#8EA0BE]欢迎使用游戏内 Antigravity 实时聊天窗（纯原生 MCP，无反代）。[/color]");
+            sb.AppendLine("[color=#8EA0BE]欢迎使用游戏内 AI 队友 实时聊天窗（纯原生 MCP，无反代）。[/color]");
             sb.AppendLine("[color=#70829F]1. 点击上方启动服务（或从主菜单「AI 队友」一键开房）。[/color]");
-            sb.AppendLine("[color=#70829F]2. 在 Antigravity 中说一次“连上杀戮尖塔 2 队友模式并通过游戏内悬浮窗跟我实时协作”。[/color]");
+            sb.AppendLine("[color=#70829F]2. 在 MCP 客户端中说一次“连上杀戮尖塔 2 队友模式并通过游戏内悬浮窗跟我实时协作”。[/color]");
             sb.AppendLine("[color=#70829F]3. 之后打牌全程直接在这里发消息，无需切出游戏！[/color]");
         }
         else

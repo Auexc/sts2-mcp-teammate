@@ -1,10 +1,10 @@
 """Smoke test for the live Sts2McpTeammate native Streamable HTTP MCP server."""
+import argparse
 import json
-import sys
 import urllib.request
 import urllib.error
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:15529"
+BASE = "http://127.0.0.1:15529"
 
 
 def post_mcp(payload: dict, session_id: str | None = None):
@@ -21,7 +21,7 @@ def post_mcp(payload: dict, session_id: str | None = None):
         return resp.status, dict(resp.headers), json.loads(body) if body else None
 
 
-def main():
+def main(check_only=False):
     print(f"[1] GET {BASE}/health")
     with urllib.request.urlopen(f"{BASE}/health", timeout=5) as r:
         print("   ", r.status, r.read().decode("utf-8"))
@@ -45,6 +45,16 @@ def main():
     status, _, _ = post_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
     print(f"    status={status}")
 
+    try:
+        check_tools(sid, check_only)
+    finally:
+        if sid:
+            req = urllib.request.Request(f"{BASE}/mcp", headers={"Mcp-Session-Id": sid}, method="DELETE")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                print(f"Closed test session: {resp.status}")
+
+
+def check_tools(sid, check_only):
     print(f"[4] POST {BASE}/mcp tools/list")
     status, _, body = post_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, sid)
     tools = [t["name"] for t in body["result"]["tools"]]
@@ -58,6 +68,11 @@ def main():
         "params": {"name": "sts2_status", "arguments": {}},
     }, sid)
     print(f"    status={status} result={body['result']['content'][0]['text']}")
+
+    if body.get("result", {}).get("isError") or "sts2_local_model" not in tools:
+        raise RuntimeError("Unexpected teammate MCP response")
+    if check_only:
+        return
 
     print(f"[6] POST {BASE}/mcp tools/call sts2_chat_send")
     status, _, body = post_mcp({
@@ -105,12 +120,11 @@ def main():
     }, sid)
     print(f"    status={status} result={body['result']['content'][0]['text']}")
 
-    if sid:
-        print(f"[10] DELETE {BASE}/mcp (release smoke-test session {sid[:6]})")
-        req = urllib.request.Request(f"{BASE}/mcp", headers={"Mcp-Session-Id": sid}, method="DELETE")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            print(f"    status={resp.status}")
-
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", nargs="?", default=BASE)
+    parser.add_argument("--check", action="store_true", help="check status without sending chat or claiming control")
+    args = parser.parse_args()
+    BASE = args.base.rstrip("/")
+    main(args.check)

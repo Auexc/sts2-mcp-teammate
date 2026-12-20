@@ -23,14 +23,28 @@ public static class McpToolRegistry
             new { type = "object", properties = new { } }
         ),
         new(
-            "sts2_teammate_join",
-            "Join the active Slay the Spire 2 multiplayer host lobby (new or saved run) as an in-process virtual local teammate controlled by Antigravity.",
+            "sts2_local_model",
+            "Inspect or control the local SpireAdvisor teammate backend. Actions are status, rescan, or set_mode. Local-model teammates are autonomous and do not consume F8 chat commands.",
             new
             {
                 type = "object",
                 properties = new
                 {
-                    name = new { type = "string", description = "Display name for the virtual teammate (default: Antigravity)." },
+                    action = new { type = "string", @enum = new[] { "status", "rescan", "set_mode" } },
+                    peer_id = new { type = "integer" },
+                    mode = new { type = "string", @enum = new[] { "Mcp", "LocalModel", "SimpleRule" } }
+                }
+            }
+        ),
+        new(
+            "sts2_teammate_join",
+            "Join the active Slay the Spire 2 multiplayer host lobby (new or saved run) as an in-process virtual local teammate controlled via MCP.",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    name = new { type = "string", description = "Display name for the virtual teammate (default: AI 队友)." },
                     character_id = new { type = "string", description = "Optional character ID or title to pick in StartRunLobby (e.g. IRONCLAD, SILENT, REGENT, NECROBINDER, DEFECT)." },
                     ready = new { type = "boolean", description = "Whether to mark ready immediately after joining (default: true)." },
                     peer_id = new { type = "integer", description = "Optional explicit ulong peer ID (useful when rejoining a specific saved run slot)." }
@@ -252,7 +266,7 @@ public static class McpToolRegistry
         ),
         new(
             "sts2_chat_send",
-            "Send a real-time chat message directly to the player's in-game floating Antigravity chat window so the player can communicate with you without Alt-Tabbing out of Slay the Spire 2.",
+            "Send a real-time chat message directly to the player's in-game floating MCP chat window so the player can communicate with you without Alt-Tabbing out of Slay the Spire 2.",
             new
             {
                 type = "object",
@@ -284,7 +298,7 @@ public static class McpToolRegistry
         ),
         new(
             "sts2_claim_session",
-            "Claim primary controller ownership for this Antigravity conversation so no other conversation competes for in-game chat or actions.",
+            "Claim primary controller ownership for this MCP conversation so no other conversation competes for in-game chat or actions.",
             new { type = "object", properties = new { } }
         ),
         new(
@@ -343,12 +357,12 @@ public static class McpToolRegistry
                         changed = false,
                         superseded_by_session = true,
                         primary_session = primaryShort,
-                        note = $"Another Antigravity conversation ({primaryShort}) is currently the primary controller. Stop polling or call sts2_claim_session if the user explicitly wants this conversation to take over."
+                        note = $"Another MCP conversation ({primaryShort}) is currently the primary controller. Stop polling or call sts2_claim_session if the user explicitly wants this conversation to take over."
                     };
                 }
 
                 throw new InvalidOperationException(
-                    $"Session lock active: another Antigravity conversation ({primaryShort}) currently controls the teammate. Call sts2_claim_session if you intend to take over.");
+                    $"Session lock active: another MCP conversation ({primaryShort}) currently controls the teammate. Call sts2_claim_session if you intend to take over.");
             }
         }
 
@@ -436,6 +450,31 @@ public static class McpToolRegistry
         {
             case "sts2_status":
                 return StateObserver.BuildStatus();
+
+            case "sts2_local_model":
+            {
+                string action = GetString(args, "action") ?? "status";
+                if (action == "status")
+                    return new { ok = true, service = LocalTeammateRuntime.Instance.Service?.Snapshot, teammates = mgr.GetBots().Select(b => new { peer_id = b.PeerId, b.ControlMode, b.LocalModelState, b.FallbackToLocalModel }) };
+                if (action == "set_mode")
+                {
+                    ulong peerId = mgr.ResolveDefaultPeerId(GetULong(args, "peer_id"));
+                    string mode = RequireString(args, "mode");
+                    if (!Enum.TryParse<TeammateControlMode>(mode, true, out var parsed))
+                        throw new ArgumentException("mode must be Mcp, LocalModel, or SimpleRule.");
+                    var bot = mgr.GetBots().FirstOrDefault(b => b.PeerId == peerId)
+                        ?? throw new ArgumentException($"Virtual teammate {peerId} was not found.");
+                    bot.ControlMode = parsed;
+                    bot.LocalModelState = parsed == TeammateControlMode.LocalModel ? "Pending" : parsed.ToString();
+                    return new { ok = true, peer_id = peerId, mode = parsed.ToString() };
+                }
+                if (action == "rescan")
+                {
+                    var result = LocalTeammateRuntime.Instance.RescanAsync().GetAwaiter().GetResult();
+                    return new { ok = result.Connected, service = result };
+                }
+                throw new ArgumentException($"Unknown local model action '{action}'.");
+            }
 
             case "sts2_inspect_mods":
                 return StateObserver.BuildLoadedModsReport();
@@ -812,7 +851,7 @@ public static class McpToolRegistry
                         superseded_by_session = true,
                         primary_session = primaryShort,
                         wake_reason = "session_superseded",
-                        note = $"Control was transferred to another Antigravity conversation ({primaryShort}). Stop polling unless asked to reclaim."
+                        note = $"Control was transferred to another MCP conversation ({primaryShort}). Stop polling unless asked to reclaim."
                     };
                 }
 
@@ -877,7 +916,7 @@ public static class McpToolRegistry
                 superseded_by_session = true,
                 primary_session = primaryShort,
                 wake_reason = "session_superseded",
-                note = $"Control was transferred to another Antigravity conversation ({primaryShort}). Stop polling unless asked to reclaim."
+                note = $"Control was transferred to another MCP conversation ({primaryShort}). Stop polling unless asked to reclaim."
             };
         }
 
@@ -945,9 +984,10 @@ public static class McpToolRegistry
     private static async Task<object> ExecuteRoomActionWithAutoVoteAsync(string kind, JsonElement args)
     {
         var mgr = VirtualTeammateManager.Instance;
-        ulong peerId = await MainThreadDispatcher.RunAsync(() =>
+        var (peerId, originalRoom) = await MainThreadDispatcher.RunAsync(() =>
         {
             ulong pid = mgr.ResolveDefaultPeerId(GetULong(args, "peer_id"));
+            var room = VirtualTeammateManager.GetCurrentRunState()?.CurrentRoom;
             switch (kind)
             {
                 case "event_option":
@@ -968,13 +1008,15 @@ public static class McpToolRegistry
                 default:
                     throw new ArgumentException($"Unsupported room action kind '{kind}'.");
             }
-            return pid;
+            return (pid, room);
         }).ConfigureAwait(false);
 
         await Task.Delay(150).ConfigureAwait(false);
 
         var autoVote = await MainThreadDispatcher.RunAsync(() =>
         {
+            if (originalRoom == null || VirtualTeammateManager.GetCurrentRunState()?.CurrentRoom != originalRoom)
+                return (votedSingle: false, coord: (MegaCrit.Sts2.Core.Map.MapCoord?)null, votedNextAct: false);
             bool votedSingle = mgr.TryAutoVoteSinglePath(peerId, kind, out var coord);
             bool votedNextAct = !votedSingle && mgr.TryAutoVoteNextAct(peerId, kind);
             return (votedSingle, coord, votedNextAct);
@@ -1094,7 +1136,8 @@ public static class McpToolRegistry
 
         // kind == "claim_rewards"
         var requestedIndexes = GetIntList(args, "reward_indexes");
-        var setInfo = await MainThreadDispatcher.RunAsync(() => StateObserver.InspectRewardSet(peerId, requestedSetId)).ConfigureAwait(false);
+        var (setInfo, originalRoom) = await MainThreadDispatcher.RunAsync(() =>
+            (StateObserver.InspectRewardSet(peerId, requestedSetId), VirtualTeammateManager.GetCurrentRunState()?.CurrentRoom)).ConfigureAwait(false);
         if (setInfo == null)
             throw new InvalidOperationException(requestedSetId.HasValue
                 ? $"No active RewardsSet found with set_id={requestedSetId.Value}."
@@ -1241,6 +1284,8 @@ public static class McpToolRegistry
             await Task.Delay(100).ConfigureAwait(false);
             autoVote = await MainThreadDispatcher.RunAsync(() =>
             {
+                if (originalRoom == null || VirtualTeammateManager.GetCurrentRunState()?.CurrentRoom != originalRoom)
+                    return (false, (MegaCrit.Sts2.Core.Map.MapCoord?)null, false);
                 bool vs = mgr.TryAutoVoteSinglePath(peerId, "claim_rewards", out var c);
                 bool vn = !vs && mgr.TryAutoVoteNextAct(peerId, "claim_rewards");
                 return (vs, c, vn);

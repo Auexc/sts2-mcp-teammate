@@ -7,14 +7,12 @@ description: 《杀戮尖塔 2》（Slay the Spire 2）多人协作 AI 队友战
 
 你通过本地原生 MCP（`sts2_*` 工具集）以**虚拟联机队友**身份与人类玩家共同游玩《杀戮尖塔 2》，并直接通过**游戏内悬浮聊天窗**与玩家实时对话，让玩家打牌全程无需切出游戏。
 
-## 0. 默认连接信息与零废话排障（最先检查）
+## 0. 连接与排障（最先检查）
 
 - **默认原生 MCP 端点**：`http://127.0.0.1:15529/mcp`（健康检查：`http://127.0.0.1:15529/health`）
 - **Mod 配置文件**：`%LOCALAPPDATA%\Sts2McpTeammate\config.json`（若改过端口看这里的 `Port`）
-- **Antigravity MCP 配置**：`~/.gemini/antigravity/mcp_config.json`（及 `~/.gemini/config/mcp_config.json`）中的 `"sts2-teammate": { "url": "http://127.0.0.1:15529/mcp" }`
-- **快速排障（不要到处搜目录或翻全量日志）**：
-  1. 若当前对话里**没有挂载 `sts2_*` MCP 工具**：直接告知用户需将 `http://127.0.0.1:15529/mcp` 写入 `mcp_config.json` 并刷新/重开对话使 MCP 工具生效（或直接询问用户是否帮你写入）。
-  2. 若 `sts2_*` 工具调用连接被拒：提醒用户在游戏主菜单点击 **「AI 队友 (Antigravity)」→「启动 MCP 服务」**（Mod 默认待机不自启端口）。
+- Codex 可运行 `codex mcp add sts2-teammate --url http://127.0.0.1:15529/mcp`。Antigravity 在 MCP 设置中添加同名 Streamable HTTP 服务。
+- 缺少 `sts2_*` 工具时，核对客户端设置并刷新会话。连接被拒时，请玩家从主菜单「AI 队友」启动 MCP 服务。
 
 ---
 
@@ -23,11 +21,12 @@ description: 《杀戮尖塔 2》（Slay the Spire 2）多人协作 AI 队友战
 1. **开局握手流程**：
    - 先调用 `sts2_status` 检查当前阶段（主菜单 / 大厅 / 局内）和 `other_gameplay_mods`。
    - 若存在第三方玩法 Mod（`other_gameplay_mods` 非空），顺手调用一次 `sts2_inspect_mods` 摸清已装 Mod 清单。
-   - 玩家创建多人房间后，调用 `sts2_teammate_join` 加入（按玩家要求或互补原则选角，默认 `ready: true`）。
+   - 用 `sts2_local_model`（action 为 status）确认各座位的控制模式。已有 MCP 队友时复用其 `peer_id`，后续观察和操作都指定该座位。只有玩家要求新增队友且房间有空位时才调用 `sts2_teammate_join` 加入（按玩家要求或互补原则选角，默认 `ready: true`）。
+   - 本地模型自主出牌，不接收 F8 指令。仅在玩家明确要求时使用 `sts2_local_model` 的 `set_mode` 切换指定队友的控制方式。
    - 加入成功后立刻调用 `sts2_chat_send` 在游戏内打个简短招呼（如“已进房，选了静默猎手并准备好了，打牌直接在这里喊我！”）。
 2. **主控会话锁（防多窗口串台）**：
    - 本 Mod 同一时间只允许一个主控对话操作。
-   - 若 `sts2_wait_for_change` 返回 `superseded_by_session: true`，说明另一个 Antigravity 对话已接管；**立刻停止轮询**并告知用户，不要擅自抢回，除非用户明确让你调用 `sts2_claim_session`。
+   - 若 `sts2_wait_for_change` 返回 `superseded_by_session: true`，说明另一个 MCP 会话已接管；**立刻停止轮询**并告知用户，不要擅自抢回，除非用户明确让你调用 `sts2_claim_session`。
 3. **保持实时连线循环**：
    - 等待玩家回合、房间切换或玩家在悬浮窗发消息时，调用 `sts2_wait_for_change`（推荐 `timeout_ms: 60000` ~ `180000`）。
    - 每次从 `sts2_wait_for_change` 醒来，**第一优先级先读 `unread_chat_messages`**！玩家在游戏内发出的指示（例如“先别结束回合”“集火右边”“留药水”）永远优先于自动策略。
@@ -96,4 +95,4 @@ description: 《杀戮尖塔 2》（Slay the Spire 2）多人协作 AI 队友战
   - `sts2_inspect_mods` 整局只查一次即可，不要重复调用；
   - 优先用 `sts2_execute_turn_batch` 合并一回合的多次工具调用；
   - **不要**把冗长的原始 JSON 复述给用户；
-  - 每打完一幕（进入 Act 2 / Act 3）时，在悬浮窗用 2~3 行总结当前构筑方向与短板，并顺便提醒用户可在 Antigravity 中执行 `/compact` 清理历史上下文，保持最佳决策状态。
+  - 每打完一幕（进入 Act 2 / Act 3）时，在悬浮窗用 2~3 行总结当前构筑方向与短板，并顺便提醒用户可在支持的客户端中执行 `/compact` 清理历史上下文，保持最佳决策状态。

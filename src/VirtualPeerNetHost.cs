@@ -28,6 +28,7 @@ public sealed class VirtualPeerNetHost : NetHost
     private readonly PacketReader _inspectReader = new();
     private readonly PacketWriter _replyWriter = new();
     private readonly NetMessageBus _codecBus;
+    private long _nextDecisionTick;
 
     public NetHost InnerHost => _inner;
     public NetHostGameService HostService => _hostService;
@@ -56,6 +57,12 @@ public sealed class VirtualPeerNetHost : NetHost
     {
         MainThreadDispatcher.Drain();
         _inner.Update();
+        long now = Environment.TickCount64;
+        if (_virtualPeerIds.Count > 0 && now >= _nextDecisionTick && RunManager.Instance?.IsInProgress == true)
+        {
+            _nextDecisionTick = now + 250;
+            LocalTeammateRuntime.Instance.Tick();
+        }
     }
 
     public override void StopHost(NetError reason, bool now)
@@ -66,7 +73,11 @@ public sealed class VirtualPeerNetHost : NetHost
         _inner.StopHost(reason, now);
     }
 
+#if STS2_PUBLIC
+    public override void DisconnectClient(ulong peerId, NetError reason, bool now)
+#else
     public override void DisconnectClient(ulong peerId, NetError reason, bool now, string? debugReason = null)
+#endif
     {
         if (_virtualPeerIds.Remove(peerId))
         {
@@ -75,7 +86,11 @@ public sealed class VirtualPeerNetHost : NetHost
             return;
         }
 
+#if STS2_PUBLIC
+        _inner.DisconnectClient(peerId, reason, now);
+#else
         _inner.DisconnectClient(peerId, reason, now, debugReason);
+#endif
     }
 
     public override void SendMessageToClient(ulong peerId, byte[] bytes, int length, NetTransferMode mode, int channel)
@@ -105,6 +120,18 @@ public sealed class VirtualPeerNetHost : NetHost
     }
 
     public bool HasVirtualPeer(ulong peerId) => _virtualPeerIds.Contains(peerId);
+
+#if STS2_PUBLIC
+    // A public-build shop purchase already ran on the host for the virtual buyer.
+    // Only remote clients need the buyer's shop messages.
+    public void RelayShopMessage<T>(ulong buyer, T message) where T : INetMessage
+    {
+        byte[] bytes = _codecBus.SerializeMessage(buyer, message, out int length);
+        foreach (var peer in _hostService.ConnectedPeers)
+            if (peer.readyForBroadcasting && !_virtualPeerIds.Contains(peer.peerId))
+                _inner.SendMessageToClient(peer.peerId, bytes, length, message.Mode, message.Mode.ToChannelId());
+    }
+#endif
 
     /// <summary>
     /// Connects a new virtual peer into NetHostGameService and completes HandshakeManager.

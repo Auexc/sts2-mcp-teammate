@@ -1,172 +1,212 @@
-﻿param(
-    [string]$GameDir = "",
-    [int]$Port = 15529,
+﻿[CmdletBinding()]
+param(
+    [string]$GameDir,
+    [ValidateSet('Local','Mcp','Hybrid')][string]$Mode = 'Local',
+    [ValidateSet('Auto','Codex','Antigravity','Both','Manual')][string]$Client = 'Auto',
+    [ValidateRange(1024,65535)][int]$Port,
+    [string]$ModelZip,
+    [switch]$Interactive,
+    [switch]$ForceVersion,
     [switch]$SkipMcpConfig,
     [switch]$SkipSkill,
     [switch]$DryRun
 )
 
-$ErrorActionPreference = "Stop"
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'installer-common.ps1')
+. (Join-Path $PSScriptRoot 'models.ps1')
 
-function Find-Sts2GameDir {
-    param([string]$Preferred)
-    if ($Preferred -and (Test-Path (Join-Path $Preferred "data_sts2_windows_x86_64\sts2.dll"))) {
-        return $Preferred
-    }
-
-    $candidates = New-Object System.Collections.Generic.List[string]
-    $candidates.Add("D:\steam\steamapps\common\Slay the Spire 2")
-    $candidates.Add("C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2")
-    $candidates.Add("C:\Program Files\Steam\steamapps\common\Slay the Spire 2")
-    $candidates.Add("D:\SteamLibrary\steamapps\common\Slay the Spire 2")
-    $candidates.Add("E:\SteamLibrary\steamapps\common\Slay the Spire 2")
-    $candidates.Add("F:\SteamLibrary\steamapps\common\Slay the Spire 2")
-
-    try {
-        $steamPath = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name "SteamPath" -ErrorAction SilentlyContinue).SteamPath
-        if ($steamPath) {
-            $steamPath = $steamPath -replace "/", "\"
-            $candidates.Add((Join-Path $steamPath "steamapps\common\Slay the Spire 2"))
-
-            $vdf = Join-Path $steamPath "steamapps\libraryfolders.vdf"
-            if (Test-Path $vdf) {
-                $content = Get-Content $vdf -Raw -ErrorAction SilentlyContinue
-                foreach ($m in [regex]::Matches($content, '"path"\s+"([^"]+)"')) {
-                    $lib = $m.Groups[1].Value -replace '\\\\', '\'
-                    $candidates.Add((Join-Path $lib "steamapps\common\Slay the Spire 2"))
-                }
-            }
+function Set-ClientConfig($Key) {
+    $path = $Targets[$Key]
+    if ($Key -eq 'Codex') {
+        if (!(Get-Command codex -ErrorAction SilentlyContinue)) { throw '未找到 codex 命令，请安装 Codex CLI 或选择 Manual。' }
+        Save-Original $Key
+        & codex mcp add sts2-teammate --url $endpoint
+        if ($LASTEXITCODE -ne 0) { throw 'Codex MCP 配置失败。' }
+        $result = & codex mcp get sts2-teammate --json
+        if ($LASTEXITCODE -ne 0 -or ($result | Out-String | ConvertFrom-Json).transport.url -ne $endpoint) {
+            throw 'Codex MCP 端点验证失败。'
         }
-    } catch { }
+        return
+    }
+    $config = Read-JsonFile $path
+    if (!$config.mcpServers) { Set-Field $config 'mcpServers' ([PSCustomObject]@{}) }
+    if ($config.mcpServers -isnot [PSCustomObject]) { throw "mcpServers 格式错误：$path" }
+    $entry = $config.mcpServers.'sts2-teammate'
+    if ($entry.serverUrl -eq $endpoint -or $entry.url -eq $endpoint) { return }
+    Save-Original $Key
+    Set-Field $config.mcpServers 'sts2-teammate' ([PSCustomObject]@{ serverUrl = $endpoint })
+    Write-JsonFile $path $config
+}
 
-    foreach ($c in ($candidates | Select-Object -Unique)) {
-        if ($c -and (Test-Path (Join-Path $c "data_sts2_windows_x86_64\sts2.dll"))) {
-            return $c
+function Install-Skill($Key) {
+    $dest = $Targets[$Key]
+    Save-Original $Key
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $dest)) | Out-Null
+    Copy-Item -LiteralPath $skillSource -Destination $dest -Force
+    Write-Host "已安装 Skill：$dest"
+}
+
+function Install-Client($Name) {
+    if (!$SkipMcpConfig) {
+        Set-ClientConfig $Name
+        if ($Name -eq 'Antigravity' -and (Test-Path -LiteralPath $Targets.AntigravityAlt)) {
+            Set-ClientConfig 'AntigravityAlt'
         }
     }
-    return $null
+    if (!$SkipSkill) {
+        if ($Name -eq 'Codex' -and (Test-Path -LiteralPath $Targets.LegacySkill)) {
+            Install-Skill 'LegacySkill'
+        } else {
+            Install-Skill ($Name + 'Skill')
+        }
+    }
 }
 
-$ScriptDir = $PSScriptRoot
-
-# Locate packaged Mod files (works both in release zip and in source repo)
-$ModSourceCandidates = @(
-    (Join-Path $ScriptDir "mods\Sts2McpTeammate"),
-    (Join-Path (Split-Path -Parent $ScriptDir) "dist\Sts2McpTeammate"),
-    (Join-Path $ScriptDir "dist\Sts2McpTeammate")
-)
-$ModSourceDir = $ModSourceCandidates | Where-Object { Test-Path (Join-Path $_ "Sts2McpTeammate.dll") } | Select-Object -First 1
-if (-not $ModSourceDir) {
-    throw "未找到 Sts2McpTeammate.dll。请先运行 build.ps1 或使用完整发布包。"
+if ($Interactive) {
+    Write-Host 'Sts2McpTeammate · 1 本地模型（默认）  2 仅 MCP  3 本地模型 + MCP'
+    $Mode = switch (Read-Host '请选择安装模式') {
+        '2' { 'Mcp' }
+        '3' { 'Hybrid' }
+        { $_ -in '','1' } { 'Local' }
+        default { throw '无效安装模式。' }
+    }
+    if ($Mode -ne 'Local') {
+        $Client = switch (Read-Host '1 Codex  2 Antigravity  3 两者  4 手动接入') {
+            '1' { 'Codex' }
+            '2' { 'Antigravity' }
+            '3' { 'Both' }
+            '4' { 'Manual' }
+            default { throw '请选择客户端。' }
+        }
+    }
+    if (!$GameDir) {
+        try { $GameDir = Resolve-GameDir '' } catch { $GameDir = Read-Host '输入游戏根目录' }
+    }
 }
 
-# Locate packaged Skill file
-$SkillSourceCandidates = @(
-    (Join-Path $ScriptDir "skill\sts2-coop-strategist\SKILL.md"),
-    (Join-Path (Split-Path -Parent $ScriptDir) "skill\sts2-coop-strategist\SKILL.md")
-)
-$SkillSourceFile = $SkillSourceCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  Sts2McpTeammate 一键安装向导 (《杀戮尖塔 2》AI 队友)" -ForegroundColor Cyan
-Write-Host "=====================================================" -ForegroundColor Cyan
-if ($DryRun) {
-    Write-Host "[DryRun 模式] 仅预览将执行的操作，不会写入任何文件。" -ForegroundColor Yellow
+Initialize-Installer $GameDir
+$withAdvisor = $Mode -ne 'Mcp'
+$withMcp = $Mode -ne 'Local'
+$package = $PSScriptRoot
+$mods = Join-Path $package 'mods'
+if (!(Test-Path -LiteralPath $mods)) {
+    $package = Split-Path -Parent $PSScriptRoot
+    $mods = Join-Path $package 'dist'
 }
-
-# 1. Detect Game Directory
-$ResolvedGameDir = Find-Sts2GameDir -Preferred $GameDir
-if (-not $ResolvedGameDir) {
-    Write-Host "未自动检测到《杀戮尖塔 2》安装目录。" -ForegroundColor Yellow
+$skillSource = Join-Path $package 'skill\sts2-coop-strategist\SKILL.md'
+$advisorSource = Join-Path $mods 'SpireAdvisor'
+$modNames = @('Sts2McpTeammate')
+if ($withAdvisor) { $modNames += 'SpireAdvisor' }
+$targetVersion = $null
+foreach ($name in $modNames) {
+    $source = Join-Path $mods $name
+    $manifest = Read-JsonFile (Join-Path $source "$name.json")
+    if ($manifest.id -ne $name -or !(Test-Path -LiteralPath (Join-Path $source "$name.dll") -PathType Leaf)) {
+        throw "缺少 $name 构建，请解压完整发行包。"
+    }
+    if (!$manifest.min_game_version -or ($targetVersion -and $targetVersion -ne "v$($manifest.min_game_version)")) {
+        throw '发行包内的游戏版本要求缺失或冲突，请重新下载完整发行包。'
+    }
+    $targetVersion = "v$($manifest.min_game_version)"
+    Assert-ModPath $Targets[$name]
+    $old = Read-JsonFile (Join-Path $Targets[$name] "$name.json")
+    if ($old.version) { Write-Host "$name 将备份 v$($old.version) 并安装 v$($manifest.version)" }
+    else { Write-Host "将安装 $name v$($manifest.version)" }
+}
+try {
+    $currentVersion = (Read-JsonFile (Join-Path $GameRoot 'release_info.json')).version
+} catch {
+    Write-Warning "读取游戏版本失败：$($_.Exception.Message)"
+    $currentVersion = $null
+}
+if (!$currentVersion) { $currentVersion = '未知' }
+if ($currentVersion -ne $targetVersion) {
+    Write-Warning "当前游戏版本：$currentVersion，安装包支持版本：$targetVersion。强制安装后可能无法启动或正常联机。"
+    if (!$ForceVersion -and !$DryRun) {
+        if (!$Interactive -and [Console]::IsInputRedirected) {
+            Write-Warning '请询问玩家是否强制安装，确认后加 -ForceVersion 重新执行。'
+            exit 2
+        }
+        $answer = Read-Host '是否强制安装？[y/N]'
+        if ($answer -notin 'y','yes','是') {
+            Write-Host '已按选择取消安装。'
+            exit 2
+        }
+    }
+    if (!$DryRun) { Write-Host '已确认强制安装。' }
+}
+if ($withAdvisor) {
+    foreach ($file in 'server\start_server.ps1','server\advisor_server.py','vocab\vocab.json','vocab\catalog.json') {
+        if (!(Test-Path -LiteralPath (Join-Path $advisorSource $file) -PathType Leaf)) { throw "缺少 $file" }
+    }
+    if ($manifest.version -notmatch '-coop\.') { throw '需要配套 SpireAdvisor 多人版。' }
+    $library = Split-Path -Parent (Split-Path -Parent $GameRoot)
+    $workshop = Join-Path $library 'workshop\content\2868840'
+    if ((Test-Path -LiteralPath $workshop) -and
+        (Get-ChildItem -LiteralPath $workshop -Filter SpireAdvisor.dll -Recurse -File | Select-Object -First 1)) {
+        throw '检测到创意工坊版 SpireAdvisor，请先在 Steam 中取消订阅同名版本，完成同步后再试。'
+    }
+    Write-Host "将检查推理环境及权重：$ModelRoot"
     if ($DryRun) {
-        throw "DryRun 模式下需传入 -GameDir 参数或确保游戏已安装。"
-    }
-    $ResolvedGameDir = Read-Host "请输入 Slay the Spire 2 根目录（包含 data_sts2_windows_x86_64）"
-    if (-not (Test-Path (Join-Path $ResolvedGameDir "data_sts2_windows_x86_64\sts2.dll"))) {
-        throw "目录无效，未找到 data_sts2_windows_x86_64\sts2.dll：$ResolvedGameDir"
-    }
-}
-
-Write-Host ""
-Write-Host "[1/3] 游戏目录：$ResolvedGameDir" -ForegroundColor Green
-$ModTargetDir = Join-Path $ResolvedGameDir "mods\Sts2McpTeammate"
-Write-Host "      安装 Mod 到：$ModTargetDir"
-if (-not $DryRun) {
-    New-Item -ItemType Directory -Force -Path $ModTargetDir | Out-Null
-    Copy-Item (Join-Path $ModSourceDir "*") $ModTargetDir -Force
-}
-
-# 2. Install Companion Skill
-if (-not $SkipSkill -and $SkillSourceFile) {
-    $SkillTargetDir = Join-Path $env:USERPROFILE ".gemini\config\skills\sts2-coop-strategist"
-    Write-Host ""
-    Write-Host "[2/3] 安装配套战术 Skill (sts2-coop-strategist)" -ForegroundColor Green
-    Write-Host "      目标路径：$SkillTargetDir\SKILL.md"
-    if (-not $DryRun) {
-        New-Item -ItemType Directory -Force -Path $SkillTargetDir | Out-Null
-        Copy-Item $SkillSourceFile (Join-Path $SkillTargetDir "SKILL.md") -Force
-    }
-} else {
-    Write-Host ""
-    Write-Host "[2/3] 跳过配套 Skill 安装。" -ForegroundColor DarkGray
-}
-
-# 3. Merge Antigravity mcp_config.json safely
-if (-not $SkipMcpConfig) {
-    $Endpoint = "http://127.0.0.1:$Port/mcp"
-    $McpPaths = @(
-        (Join-Path $env:USERPROFILE ".gemini\antigravity\mcp_config.json")
-    )
-    $AltMcpPath = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"
-    if (Test-Path $AltMcpPath) {
-        $McpPaths += $AltMcpPath
-    }
-
-    Write-Host ""
-    Write-Host "[3/3] 配置 Antigravity 原生 MCP 直连（零反代）" -ForegroundColor Green
-    Write-Host "      直连地址：$Endpoint"
-
-    foreach ($McpConfigPath in $McpPaths) {
-        Write-Host "      配置文件：$McpConfigPath"
-        if (-not $DryRun) {
-            $McpDir = Split-Path -Parent $McpConfigPath
-            New-Item -ItemType Directory -Force -Path $McpDir | Out-Null
-
-            $rootObj = $null
-            if (Test-Path $McpConfigPath) {
-                Copy-Item $McpConfigPath "$McpConfigPath.bak" -Force
-                $raw = Get-Content $McpConfigPath -Raw -Encoding UTF8
-                if (-not [string]::IsNullOrWhiteSpace($raw)) {
-                    $rootObj = $raw | ConvertFrom-Json
-                }
-            }
-            if ($null -eq $rootObj) {
-                $rootObj = [PSCustomObject]@{}
-            }
-            if (-not ($rootObj.PSObject.Properties.Name -contains "mcpServers") -or $null -eq $rootObj.mcpServers) {
-                $rootObj | Add-Member -NotePropertyName "mcpServers" -NotePropertyValue ([PSCustomObject]@{}) -Force
-            }
-
-            $entry = [PSCustomObject]@{ url = $Endpoint }
-            $rootObj.mcpServers | Add-Member -NotePropertyName "sts2-teammate" -NotePropertyValue $entry -Force
-
-            $jsonOut = $rootObj | ConvertTo-Json -Depth 10
-            [System.IO.File]::WriteAllText($McpConfigPath, $jsonOut, [System.Text.UTF8Encoding]::new($false))
-            Write-Host "      已安全写入（原文件已备份至 $McpConfigPath.bak）。" -ForegroundColor DarkGreen
+        $missing = @(Get-MissingModels)
+        if ($missing.Count) {
+            Write-Warning "缺少模型权重：$($missing -join '、')"
+            Show-ModelHelp
         }
     }
-} else {
-    Write-Host ""
-    Write-Host "[3/3] 跳过 mcp_config.json 写入。" -ForegroundColor DarkGray
+}
+if ($withMcp -and $Client -eq 'Auto') {
+    if (Get-Command codex -ErrorAction SilentlyContinue) { $Client = 'Codex' }
+    elseif (Test-Path -LiteralPath (Split-Path -Parent $Targets.Antigravity)) { $Client = 'Antigravity' }
+    else { $Client = 'Manual' }
+}
+$settings = Read-JsonFile $Targets.Settings
+if (!$Port) {
+    $Port = if ($settings.Port -ge 1024 -and $settings.Port -le 65535) { $settings.Port } else { 15529 }
+}
+$endpoint = "http://127.0.0.1:$Port/mcp"
+if ($withMcp) { Write-Host "MCP · $Client · $endpoint" }
+if ($DryRun) { Write-Host '预览结束。'; return }
+
+Invoke-InstallationChange {
+    if ($withAdvisor) { $script:ModelsReady = Install-Models $advisorSource $ModelZip }
+    foreach ($name in $modNames) {
+        Save-Original $name
+        Replace-Mod $name (Join-Path $mods $name)
+        if ($name -eq 'SpireAdvisor') {
+            foreach ($item in 'SpireAdvisor.config.json','models') {
+                $old = Join-Path $Backup "$name\$item"
+                if (Test-Path -LiteralPath $old) {
+                    Copy-Item -LiteralPath $old -Destination $Targets[$name] -Recurse -Force
+                }
+            }
+        }
+        $installed = Join-Path $Targets[$name] "$name.dll"
+        $expected = Join-Path $mods "$name\$name.dll"
+        if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) {
+            throw "$name 安装校验失败。"
+        }
+    }
+    $settings = Read-JsonFile $Targets.Settings
+    Save-Original 'Settings'
+    Set-Field $settings 'LocalModelEnabled' $withAdvisor
+    if ($null -eq $settings.LocalModelTeammateCount) { Set-Field $settings 'LocalModelTeammateCount' 1 }
+    if ($withMcp) { Set-Field $settings 'Port' $Port }
+    Write-JsonFile $Targets.Settings $settings
+    if ($withMcp) {
+        if ($Client -in 'Codex','Both') { Install-Client 'Codex' }
+        if ($Client -in 'Antigravity','Both') { Install-Client 'Antigravity' }
+    }
 }
 
-Write-Host ""
-Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  安装完成！游玩步骤：" -ForegroundColor Green
-Write-Host "  1. 重启或刷新 Antigravity 使 MCP 配置生效"
-Write-Host "  2. 启动《杀戮尖塔 2》并允许加载 Mod"
-Write-Host "  3. 在主菜单点击「AI 队友 (Antigravity)」-> 启动并一键创建多人房"
-Write-Host "  4. 在 Antigravity 对话中说：「连上杀戮尖塔 2 队友模式跟我一起打」"
-Write-Host "  5. 局内按 F8 随时呼出/收起悬浮聊天窗，无需切出游戏！"
-Write-Host "=====================================================" -ForegroundColor Cyan
+Write-Host "安装完成。请从 Steam 启动游戏，允许加载 Mod，打开主菜单「AI 队友」。"
+if ($withAdvisor) {
+    if ($ModelsReady) {
+        Write-Host "六角色权重已就绪：$ModelRoot"
+    } else {
+        Write-Warning 'Mod 已安装，模型待补齐或验证。需要本地 AI 时请补齐权重或重新运行安装器。'
+        Show-ModelHelp
+    }
+    Write-Host '点击「重新扫描本地模型」，确认六角色权重后创建多人房间。'
+}
+if ($withMcp) { Write-Host "点击「启动 MCP 服务」，刷新客户端会话。连接地址：$endpoint" }

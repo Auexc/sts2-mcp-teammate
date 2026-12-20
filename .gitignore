@@ -15,3 +15,9 @@ HANDOVER.md
 *.bak
 __pycache__/
 *.pyc
+
+# Local reference generation and diagnostics
+.tmp-publicizer/
+reflecttmp/
+*.pt
+*.log

@@ -2,12 +2,13 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Versioning;
+using System.Collections.Generic;
 using System.Text.Json;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Modding;
 
-[assembly: AssemblyVersion("0.4.6.0")]
+[assembly: AssemblyVersion("0.5.1.0")]
 [assembly: TargetFramework(".NETCoreApp,Version=v9.0")]
 
 namespace Sts2McpTeammate;
@@ -16,19 +17,25 @@ public sealed class ModConfig
 {
     public int Port { get; set; } = 15529;
     public string BindHost { get; set; } = "127.0.0.1";
-    public string DefaultTeammateName { get; set; } = "Antigravity";
+    public string DefaultTeammateName { get; set; } = "AI 队友";
     public bool AutoAcceptLobbySync { get; set; } = true;
     public bool AutoStartServer { get; set; } = false;
     public bool ShowOverlayOnStart { get; set; } = true;
     public bool ShowActionLogsInChat { get; set; } = true;
     public bool AutoVoteSinglePath { get; set; } = true;
+    public bool LocalModelEnabled { get; set; } = true;
+    public bool LocalModelAutoStart { get; set; } = true;
+    public int LocalModelPort { get; set; } = 47800;
+    public string LocalModelModelsDirectory { get; set; } = "";
+    public int LocalModelTeammateCount { get; set; } = 1;
+    public List<LocalTeammateSlotConfig> LocalTeammateSlots { get; set; } = new();
 }
 
 [ModInitializer("Initialize")]
 public static class ModEntry
 {
     public const string ModId = "Sts2McpTeammate";
-    public const string ModVersion = "0.4.6";
+    public const string ModVersion = "0.5.1";
 
     private static readonly object InitLock = new();
     private static readonly object ServerLock = new();
@@ -40,6 +47,8 @@ public static class ModEntry
     public static string? LastServerError { get; private set; }
 
     public static event Action? ServerStateChanged;
+    public static event Action? LocalModelStateChanged;
+    public static LocalModelServiceManager? LocalModelService => LocalTeammateRuntime.Instance.Service;
 
     public static bool IsServerRunning
     {
@@ -63,6 +72,7 @@ public static class ModEntry
         try
         {
             Config = LoadOrCreateConfig();
+            LocalTeammateRuntime.Instance.Start(GetDataDirectory());
 
             _harmony = new Harmony("com.antigravity.sts2.mcpteammate");
             HarmonyPatches.Apply(_harmony);
@@ -153,6 +163,7 @@ public static class ModEntry
     public static void Shutdown()
     {
         StopServer();
+        LocalTeammateRuntime.Instance.Dispose();
     }
 
     public static string GetConfigPath()
@@ -164,13 +175,22 @@ public static class ModEntry
         return Path.Combine(dir, "config.json");
     }
 
+    public static string GetDataDirectory()
+    {
+        string dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            ModId);
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
     public static void SaveConfig()
     {
         try
         {
             if (Config.Port < 1024 || Config.Port > 65535) Config.Port = 15529;
             if (string.IsNullOrWhiteSpace(Config.BindHost)) Config.BindHost = "127.0.0.1";
-            if (string.IsNullOrWhiteSpace(Config.DefaultTeammateName)) Config.DefaultTeammateName = "Antigravity";
+            if (string.IsNullOrWhiteSpace(Config.DefaultTeammateName)) Config.DefaultTeammateName = "AI 队友";
 
             string path = GetConfigPath();
             File.WriteAllText(path, JsonSerializer.Serialize(Config, new JsonSerializerOptions { WriteIndented = true }));
@@ -197,8 +217,11 @@ public static class ModEntry
                 if (loaded != null)
                 {
                     if (loaded.Port < 1024 || loaded.Port > 65535) loaded.Port = 15529;
+                    if (loaded.LocalModelPort < 1024 || loaded.LocalModelPort > 65535) loaded.LocalModelPort = 47800;
+                    loaded.LocalModelTeammateCount = Math.Clamp(loaded.LocalModelTeammateCount, 0, 3);
+                    loaded.LocalTeammateSlots ??= new List<LocalTeammateSlotConfig>();
                     if (string.IsNullOrWhiteSpace(loaded.BindHost)) loaded.BindHost = "127.0.0.1";
-                    if (string.IsNullOrWhiteSpace(loaded.DefaultTeammateName)) loaded.DefaultTeammateName = "Antigravity";
+                    if (string.IsNullOrWhiteSpace(loaded.DefaultTeammateName)) loaded.DefaultTeammateName = "AI 队友";
                     return loaded;
                 }
             }
@@ -221,6 +244,12 @@ public static class ModEntry
     private static void RaiseServerStateChanged()
     {
         try { ServerStateChanged?.Invoke(); }
+        catch { }
+    }
+
+    public static void RaiseLocalModelStateChanged()
+    {
+        try { LocalModelStateChanged?.Invoke(); }
         catch { }
     }
 }
